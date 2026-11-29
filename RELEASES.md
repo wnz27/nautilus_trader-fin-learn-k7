@@ -194,6 +194,7 @@ Released on TBD (UTC).
 - Fixed `LiveNode::start` skipping reconciliation for instruments sent during execution connect
 - Fixed `LiveNode::start` timing out when execution clients wait for account registration
 - Fixed `LiveNode::run` handling SIGINT and SIGTERM only after startup
+- Fixed `LiveNode` connection timeout errors omitting failed client IDs (#5506), thanks for reporting @imbolc
 - Fixed live node panics on excessive `timeout_connection`, `timeout_disconnection`, or `delay_post_stop` values
 - Fixed panics when analytics, backtests, or data aggregation convert values at precision 17 or 18
 - Fixed a process abort when strategies close positions with `GTD` by returning an error before submission
@@ -238,6 +239,7 @@ Released on TBD (UTC).
 - Fixed Architect AX order history requests failing on an empty page with a continuation cursor
 - Fixed Architect AX single-order cancels during pending submission or replacement
 - Fixed Architect AX publishing consecutive identical quotes with the same venue timestamp
+- Fixed Architect AX execution skipping instrument loading on the next client connection after an empty catalog
 - Fixed Betfair instrument loading failures when a runner name is missing (#5718), thanks for reporting @nstkhv
 - Fixed Binance Futures flagging filled orders as unresolved at shutdown (#5679), thanks for reporting @AlphaTraderK
 - Fixed Binance buffered book deltas replaying before their snapshot (#5639), thanks @founderinaction
@@ -254,8 +256,13 @@ Released on TBD (UTC).
 - Fixed Bybit Spot quote-quantity market orders staying partially filled or rejecting fills as overfills
 - Fixed Bybit WebSocket holding replay messages indefinitely when re-authentication gets no reply
 - Fixed Bybit WebSocket authentication failures dropping the venue's rejection reason
-- Fixed failed Bybit instrument list, recent trade, and option reference price requests reporting success
+- Fixed Bybit WebSocket stale order updates reverting tracked order amendments
+- Fixed Bybit execution client restart failures and stale instruments after reconnect
+- Fixed Bybit execution sessions staying active after stop, reset, or disposal
+- Fixed Bybit option trade stale subscriptions after a data client reset
+- Fixed Bybit failed instrument list, recent trade, and option reference price requests reporting success
 - Fixed Databento OPRA option multipliers defaulting to 1 when unset (#5672), thanks @madebymlai
+- Fixed Deribit option positions staying open after confirmed delivery (#5332), thanks for reporting @cd158
 - Fixed Derive reconnect ignoring the startup reconciliation lookback (#5709), thanks for reporting @Aviksaikat
 - Fixed Derive execution staying offline after transient WebSocket failures (#5759), thanks for reporting @Aviksaikat
 - Fixed Derive startup timing out on orders or positions in instruments not yet in the cache
@@ -263,16 +270,23 @@ Released on TBD (UTC).
 - Fixed Derive batch cancels overtaking a pending local submit
 - Fixed Derive submit acknowledgments using the local receipt time as the venue acceptance timestamp
 - Fixed Derive data shutdown timing out while unsubscribing from channels one request at a time
+- Fixed Derive subscriptions failing on redundant lookups for instruments loaded by a concurrent request
+- Fixed Derive instrument requests returning empty results for configured currencies with surrounding whitespace
 - Fixed FinFeed dropping `Retry-After` on failed reads and missing HTTP dates and retryable 5xx cooldowns
 - Fixed FinFeed resetting request spacing on reconnect
 - Fixed Hyperliquid venue timestamps losing nanosecond exactness through float conversion
 - Fixed Hyperliquid order queries missing orders closed before acceptance (#5650), thanks for reporting @AlphaTraderK
 - Fixed Hyperliquid instrument requests hanging after metadata failures or timeouts (#5656), thanks @graceyangfan
 - Fixed Hyperliquid live bars waiting for the next trade after close (#5770), thanks for reporting @plapointe6
+- Fixed Hyperliquid clients reporting connected when no usable instrument metadata was available
+- Fixed Hyperliquid execution clients keeping stale instrument definitions after restart
+- Fixed Hyperliquid execution clients reporting connected after `stop()` when `connect()` ran without `start()`
 - Fixed Interactive Brokers range requests losing historical bars across sessions (#5621), thanks @madebymlai
 - Fixed Interactive Brokers stop orders refusing repeat edits (#5678), thanks @programskillforverification
 - Fixed Interactive Brokers historical tick requests skipping ticks at page boundaries (#5684), thanks @faysou
 - Fixed Kalshi trading with subaccount-restricted API keys (#5654), thanks for reporting @wangschien
+- Fixed Kalshi data startup reporting success after the session stopped
+- Fixed Kalshi recovery stalls on fills and cash changes after startup (#5791), thanks for reporting @wangschien
 - Fixed Kraken Futures order reports missing post-only and IOC flags (#5628), thanks @zhaow-de
 - Fixed Kraken Futures edit refusals causing local cancels of resting orders (#5614), thanks @zhaow-de
 - Fixed Kraken Futures snapshot flags and stalled buffered book updates (#5688), thanks @alex09x
@@ -299,7 +313,8 @@ Released on TBD (UTC).
 - Fixed Lighter reissuing a transaction nonce after rollback and acknowledgement
 - Fixed Lighter assigning the reserved client order index zero during order submission
 - Fixed Lighter briefly losing order identity while retiring a terminal order
-- Fixed Lighter bounded reconciliation omitting orders updated in the same second as the lookback start
+- Fixed Lighter bounded reconciliation omitting orders updated in the first or last second of the window
+- Fixed Lighter fill reconciliation failing on out-of-window trades with unmapped markets or invalid commissions
 - Fixed OKX balances not refreshing after a WebSocket reconnect
 - Fixed OKX denying `TRAILING_STOP_LIMIT` orders only after `OrderSubmitted`
 - Fixed OKX execution clients not subscribing to venue position updates
@@ -317,6 +332,7 @@ Released on TBD (UTC).
 - Fixed Polymarket book recovery stalling on older snapshots with matching book hashes (#5659), thanks @imbolc
 - Fixed Polymarket exhausting its fast recovery budget on books with no initial snapshot
 - Fixed Polymarket resolution fallbacks retrying every poll after a failure (#5660), thanks @imbolc
+- Fixed Polymarket batch submits applying outcomes to the wrong orders on missing, duplicate, or reordered responses
 - Fixed Sandbox trailing stops losing activation on Redis reload (#5695)
 - Fixed Sandbox reconnect losing cached balances and margin (#5689), thanks @mian-abd
 
@@ -344,10 +360,12 @@ Released on TBD (UTC).
 - Optimized socket client framing to search only unscanned bytes on each read
 - Optimized cache position queries, speeding up portfolio updates with many HEDGING positions
 - Optimized L1 book replacement, price-level insertion, and simulated queue-position updates for quotes
+- Optimized backtest data registration, idle order matching, and L1 order cache updates
 - Optimized order fill processing for orders with many fills
 - Optimized duplicate-fill and price-restatement lookups in carried position history (#5551), thanks @Milchstrassse
 - Optimized Feather schema metadata serialization to avoid redundant allocations (#5658), thanks @imbolc
 - Optimized Binance Spot and Futures WebSocket JSON market data decoding to reduce allocations
+- Optimized worker collection of Binance Spot and Futures order and fill reports and Futures position reports (#5216)
 - Optimized OKX public WebSocket decoding for quotes, trades, and index prices
 - Optimized memory used by pending Polymarket subscription changes (#5657), thanks @imbolc
 - Upgraded Rust (MSRV) to 1.100.0
@@ -371,7 +389,7 @@ Released on TBD (UTC).
 - Upgraded `typos` pre-commit hook to v1.52.2
 - Upgraded `uv` pre-commit hook to v0.13.9
 - Upgraded `zizmor` pre-commit hook to v1.32.0
-- Upgraded `ahash` crate to v0.8.13
+- Upgraded `ahash` crate to v0.8.14
 - Upgraded `alloy` crate to v2.6.1
 - Upgraded `anyhow` crate to v1.0.105
 - Upgraded `arc-swap` crate to v1.9.5
