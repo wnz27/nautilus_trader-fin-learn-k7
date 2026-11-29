@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "ok": false,
+  "command": "finalize",
+  "status": "fail",
+  "type": "dataflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/candidate.json",
+    "sha256": "d80da71ac88a561256e7eab8eecadc067b99698072ffa12f713da08142b4a4d6",
+    "bytes": 11337
+  },
+  "artifact": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.html",
+    "sha256": "f0897d914a1fb29bd9123d3002dbf67f2b341a28b5fec3909db2bf3d5d75b152",
+    "bytes": 943888
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "fail"
+  },
+  "failedStage": "browser-check",
+  "diagnostics": [
+    {
+      "code": "viewer/browser-check-runtime",
+      "severity": "error",
+      "message": "browser-check could not complete its Chrome inspection.",
+      "subject": {
+        "artifact": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.html"
+      },
+      "evidence": {
+        "reason": "Chrome DevTools read pipe failed: stream ended\nChrome process: still running.\nChrome transport: Node v20.20.2, libuv 1.46.0, darwin; pid=84573, exitCode=null, signalCode=null.\nChrome read pipe: readable=false, ended=true, destroyed=false, receivedBytes=0, messages=0, bufferedBytes=0.\nChrome write pipe: writable=true, ended=false, destroyed=false, completedWrites=1, writtenBytes=50, bufferedBytes=0."
+      },
+      "supportedFixes": [
+        "resolve the reported Chrome inspection error, then rerun browser-check"
+      ]
+    }
+  ],
+  "diagnosticSummary": {
+    "total": 1,
+    "shown": 1,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.finalize.json",
+    "summaryReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.finalize-summary.json",
+    "browserCheckReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.browser-check.json"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2254,
+  "browserCheck": {
+    "requested": true,
+    "ran": false
+  }
+}

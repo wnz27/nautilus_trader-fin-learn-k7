@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "f95301e1-0d9a-436a-b853-beb74be9e6c4",
+  "status": "current",
+  "command": "deliver",
+  "type": "dataflow",
+  "input": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/candidate.json",
+  "output": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.html",
+  "specification": {
+    "sha256": "14b2484d4e0102e87852dcff488e2e1486206e39fa16c6926deaf3922b3a5685",
+    "bytes": 12563
+  },
+  "artifact": {
+    "sha256": "39d7543b950f74fef7246e6675e474277015e4a5c8e5f5d6150b74c0908a5e78",
+    "bytes": 946465
+  }
+}

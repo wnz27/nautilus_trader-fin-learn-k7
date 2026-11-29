@@ -1,0 +1,70 @@
+# Local variant of .docker/nautilus_trader.dockerfile.
+FROM public.ecr.aws/docker/library/rust:1.100.0-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS rust-toolchain
+
+# Pin to specific digest for supply-chain security (python:3.13-slim as of 2026-08-23).
+# Keep the version tag: scripts/ci/check-docker-toolchain-pins.bash treats it as the
+# canonical Docker Python version and aligns the site-packages paths below to it.
+FROM public.ecr.aws/docker/library/python:3.13-slim@sha256:ffb752e139c0a19692a43af8d8523b274222dd68eebad5d583b45c2201c6e30a AS base
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=off \
+    PIP_DISABLE_PIP_VERSION_CHECK=on \
+    PIP_DEFAULT_TIMEOUT=100 \
+    PYO3_PYTHON="/usr/local/bin/python3" \
+    PYSETUP_PATH="/opt/pysetup" \
+    CARGO_HOME="/usr/local/cargo" \
+    RUSTUP_HOME="/usr/local/rustup" \
+    CC="clang"
+ENV PATH="/root/.local/bin:/usr/local/cargo/bin:$PATH"
+WORKDIR $PYSETUP_PATH
+
+FROM base AS builder
+ENV CXX=clang++ \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=clang \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang
+
+# Use HTTPS and keep downloaded packages when a mirror request fails.
+ARG TARGETARCH
+ARG TARGETVARIANT
+RUN --mount=type=cache,id=zk-nautilus-apt-archives-$TARGETARCH$TARGETVARIANT,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,id=zk-nautilus-apt-lists-$TARGETARCH$TARGETVARIANT,target=/var/lib/apt/lists,sharing=locked \
+    sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources && \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends curl clang lld git make pkg-config patchelf
+
+# Install Rust
+COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
+COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
+
+# Install UV
+COPY --from=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d \
+  /uv /uvx /root/.local/bin/
+
+COPY python/pyproject.toml python/uv.lock ./python/
+RUN cd python && uv sync --locked --group dev --no-install-project
+
+COPY .cargo/config.toml ./.cargo/
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY patches ./patches
+COPY examples/tutorials ./examples/tutorials
+COPY README.md ./
+COPY scripts/package-version.sh ./scripts/
+COPY python/LICENSE ./python/
+COPY python/nautilus_trader ./python/nautilus_trader
+ARG CARGO_BUILD_JOBS=4
+ENV CARGO_PROFILE_RELEASE_LTO=off \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=8
+RUN --mount=type=cache,id=nautilus-registry-$TARGETARCH$TARGETVARIANT,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=zk-nautilus-target-$TARGETARCH$TARGETVARIANT,target=/opt/pysetup/target,sharing=locked \
+    bash scripts/package-version.sh --check > /dev/null && \
+    cd python && uv run --no-sync maturin build --locked --release --out ../dist
+RUN uv pip install --system dist/*.whl
+RUN find /usr/local/lib/python3.13/site-packages -name "*.pyc" -exec rm -f {} \;
+
+# Final application image
+FROM base AS application
+
+COPY --from=builder /usr/local/lib/python3.13/site-packages /usr/local/lib/python3.13/site-packages
+COPY --from=builder /usr/local/bin/ /usr/local/bin/

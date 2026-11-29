@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "dataflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/candidate.json",
+    "sha256": "14b2484d4e0102e87852dcff488e2e1486206e39fa16c6926deaf3922b3a5685",
+    "bytes": 12563
+  },
+  "artifact": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.html",
+    "sha256": "39d7543b950f74fef7246e6675e474277015e4a5c8e5f5d6150b74c0908a5e78",
+    "bytes": 946465
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/review-4/nautilustrader-dataflow.finalize.json",
+    "summaryReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/review-4/nautilustrader-dataflow.finalize-summary.json",
+    "browserCheckReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/dataflow-nautilustrader-20261127-120000/review-4/nautilustrader-dataflow.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "82546a128c6ae25bfde04195dbf99ae6590c0ef5",
+    "count": 28
+  },
+  "visualReview": "not-requested",
+  "durationMs": 4449,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  },
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "resolvedCrossovers": 6,
+      "routesOverSuggestedBends": 6
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [
+        {
+          "left": {
+            "id": "replay-to-data",
+            "from": "replay",
+            "to": "data",
+            "label": "② 行情行",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "exec-to-adapters",
+            "from": "exec",
+            "to": "adapters",
+            "label": "实盘委托",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "point": [
+            422.5,
+            263
+          ]
+        },
+        {
+          "left": {
+            "id": "replay-to-data",
+            "from": "replay",
+            "to": "data",
+            "label": "② 行情行",
+            "collectionIndex": 4,
+            "artifactIndex": 5
+          },
+          "right": {
+            "id": "adapters-to-exec",
+            "from": "adapters",
+            "to": "exec",
+            "label": "订单 / 报告",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "point": [
+            459,
+            166
+          ]
+        },
+        {
+          "left": {
+            "id": "exec-to-adapters",
+            "from": "exec",
+            "to": "adapters",
+            "label": "实盘委托",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "right": {
+            "id": "data-to-audit",
+            "from": "data",
+            "to": "audit",
+            "label": "配置订阅行情",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "point": [
+            665,
+            378.5
+          ]
+        },
+        {
+          "left": {
+            "id": "adapters-to-exec",
+            "from": "adapters",
+            "to": "exec",
+            "label": "订单 / 报告",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "right": {
+            "id": "data-to-audit",
+            "from": "data",
+            "to": "audit",
+            "label": "配置订阅行情",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "point": [
+            665,
+            341
+          ]
+        },
+        {
+          "left": {
+            "id": "exec-to-sim",
+            "from": "exec",
+            "to": "sim",
+            "label": "模拟委托",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "right": {
+            "id": "data-to-audit",
+            "from": "data",
+            "to": "audit",
+            "label": "配置订阅行情",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "point": [
+            665,
+            407.5
+          ]
+        },
+        {
+          "left": {
+            "id": "sim-to-exec",
+            "from": "sim",
+            "to": "exec",
+            "label": "模拟回报",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "right": {
+            "id": "data-to-audit",
+            "from": "data",
+            "to": "audit",
+            "label": "配置订阅行情",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "point": [
+            665,
+            414
+          ]
+        }
+      ],
+      "detours": [
+        {
+          "relationship": {
+            "id": "adapters-to-data",
+            "from": "adapters",
+            "to": "data",
+            "label": "DataEvent",
+            "collectionIndex": 1,
+            "artifactIndex": 2
+          },
+          "bends": 4,
+          "stretch": 1.299
+        },
+        {
+          "relationship": {
+            "id": "exec-to-adapters",
+            "from": "exec",
+            "to": "adapters",
+            "label": "实盘委托",
+            "collectionIndex": 8,
+            "artifactIndex": 9
+          },
+          "bends": 4,
+          "stretch": 1
+        },
+        {
+          "relationship": {
+            "id": "adapters-to-exec",
+            "from": "adapters",
+            "to": "exec",
+            "label": "订单 / 报告",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "bends": 4,
+          "stretch": 1
+        },
+        {
+          "relationship": {
+            "id": "exec-to-sim",
+            "from": "exec",
+            "to": "sim",
+            "label": "模拟委托",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "bends": 4,
+          "stretch": 1.096
+        },
+        {
+          "relationship": {
+            "id": "sim-to-exec",
+            "from": "sim",
+            "to": "exec",
+            "label": "模拟回报",
+            "collectionIndex": 11,
+            "artifactIndex": 12
+          },
+          "bends": 4,
+          "stretch": 1.099
+        },
+        {
+          "relationship": {
+            "id": "data-to-audit",
+            "from": "data",
+            "to": "audit",
+            "label": "配置订阅行情",
+            "collectionIndex": 17,
+            "artifactIndex": 18
+          },
+          "bends": 3,
+          "stretch": 1
+        }
+      ],
+      "truncated": false
+    },
+    "repair": "Advisory only: this mode places or routes these relationships itself. Report them; do not remove relationships or meaning to reduce crossings."
+  }
+}

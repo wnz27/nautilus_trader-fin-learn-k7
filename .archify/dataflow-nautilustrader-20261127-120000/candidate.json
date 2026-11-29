@@ -1,0 +1,476 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "NautilusTrader 交易数据流程",
+    "locale": "zh-CN",
+    "output": ".archify/dataflow-nautilustrader-20261127-120000/nautilustrader-dataflow.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/wnz27/nautilus_trader-fin-learn-k7",
+      "revision": "82546a128c6ae25bfde04195dbf99ae6590c0ef5",
+      "provider": "github"
+    },
+    "feedback_links": false,
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "default": {
+          "label": "状态更新"
+        },
+        "emphasis": {
+          "label": "行情与执行事件"
+        },
+        "security": {
+          "label": "风控命令"
+        },
+        "dashed": {
+          "label": "执行路由或可选路径"
+        },
+        "database": {
+          "label": "数据与状态"
+        }
+      }
+    }
+  },
+  "stages": [
+    {
+      "label": "数据源"
+    },
+    {
+      "label": "接入与回放"
+    },
+    {
+      "label": "行情与撮合"
+    },
+    {
+      "label": "决策与状态"
+    },
+    {
+      "label": "风控与执行"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "feed",
+      "type": "external",
+      "label": "交易场所 / 数据源",
+      "sublabel": "实盘行情、回报",
+      "explanation": "市场数据和执行回报由 venue / provider 产生，协议与订阅能力由相应适配器映射。",
+      "sources": [
+        {
+          "path": "crates/adapters/binance/src/spot/data.rs",
+          "line": 1039,
+          "end_line": 1080
+        },
+        {
+          "path": "crates/adapters/binance/src/spot/execution.rs",
+          "line": 982,
+          "end_line": 1024
+        }
+      ],
+      "stage": 0,
+      "row": 0
+    },
+    {
+      "id": "history",
+      "type": "database",
+      "label": "历史行情",
+      "sublabel": "目录 / 进程内输入",
+      "explanation": "配置化回测读取 DataCatalog 查询结果，低层 BacktestEngine 也接受已准备的进程内 Data 或 DataBatch。",
+      "sources": [
+        {
+          "path": "crates/backtest/src/node.rs",
+          "line": 468,
+          "end_line": 533
+        },
+        {
+          "path": "crates/persistence/src/backend/parquet/catalog/mod.rs",
+          "line": 473,
+          "end_line": 531
+        }
+      ],
+      "stage": 0,
+      "row": 2
+    },
+    {
+      "id": "adapters",
+      "type": "backend",
+      "label": "实盘客户端",
+      "sublabel": "DataClient / ExecClient",
+      "explanation": "把场所原始负载转换为本地数据或执行事件。实时任务通过 runner 队列送回核心。",
+      "sources": [
+        {
+          "path": "crates/common/src/factories/client.rs",
+          "line": 47,
+          "end_line": 99
+        },
+        {
+          "path": "crates/adapters/binance/src/spot/data.rs",
+          "line": 1039,
+          "end_line": 1080
+        },
+        {
+          "path": "crates/adapters/binance/src/spot/execution.rs",
+          "line": 982,
+          "end_line": 1024
+        }
+      ],
+      "stage": 1,
+      "row": 0
+    },
+    {
+      "id": "replay",
+      "type": "backend",
+      "label": "回测驱动",
+      "sublabel": "ts_init · 虚拟时钟",
+      "explanation": "推进虚拟时钟，同一行先路由到模拟交易所，再由 DataEngine 派发；然后排空延迟命令并结算。",
+      "sources": [
+        {
+          "path": "crates/backtest/src/engine.rs",
+          "line": 956,
+          "end_line": 1027
+        },
+        {
+          "path": "crates/backtest/src/node.rs",
+          "line": 468,
+          "end_line": 533
+        }
+      ],
+      "stage": 1,
+      "row": 2
+    },
+    {
+      "id": "data",
+      "type": "backend",
+      "label": "DataEngine",
+      "sublabel": "缓存与类型化派发",
+      "explanation": "处理行情、行情归并和衍生数据，将相应类型写入 Cache 并向 MessageBus 发布，历史请求有独立的响应端点。",
+      "sources": [
+        {
+          "path": "crates/data/src/engine/mod.rs",
+          "line": 1792,
+          "end_line": 1840
+        },
+        {
+          "path": "crates/data/src/engine/dispatch.rs",
+          "line": 160,
+          "end_line": 197
+        },
+        {
+          "path": "crates/live/src/runner.rs",
+          "line": 564,
+          "end_line": 603
+        }
+      ],
+      "stage": 2,
+      "row": 0
+    },
+    {
+      "id": "sim",
+      "type": "backend",
+      "label": "模拟交易所",
+      "sublabel": "撮合 · 费用 · 延迟",
+      "explanation": "回测行情先驱动模拟市场，模拟执行客户端把订单命令送进交易所；成交等执行事件进入共享执行链。",
+      "sources": [
+        {
+          "path": "crates/backtest/src/engine.rs",
+          "line": 987,
+          "end_line": 1027
+        },
+        {
+          "path": "crates/backtest/src/execution_client.rs",
+          "line": 117,
+          "end_line": 177
+        },
+        {
+          "path": "crates/execution/src/matching_engine/mod.rs",
+          "line": 235,
+          "end_line": 265
+        }
+      ],
+      "stage": 2,
+      "row": 2
+    },
+    {
+      "id": "strategy",
+      "type": "backend",
+      "label": "策略回调",
+      "sublabel": "订阅主题 · 生成意图",
+      "explanation": "收到订阅数据后可能发出订单意图。普通提交走 RiskEngine ，本地模拟与执行算法按订单配置分支。",
+      "sources": [
+        {
+          "path": "crates/trading/src/strategy/mod.rs",
+          "line": 2444,
+          "end_line": 2487
+        },
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 464,
+          "end_line": 489
+        }
+      ],
+      "stage": 3,
+      "row": 0
+    },
+    {
+      "id": "risk",
+      "type": "security",
+      "label": "RiskEngine",
+      "sublabel": "校验 · 节流",
+      "explanation": "符合配置和状态约束的普通订单转交 ExecutionEngine，拒绝会形成业务事件。",
+      "sources": [
+        {
+          "path": "crates/risk/src/engine/mod.rs",
+          "line": 584,
+          "end_line": 665
+        },
+        {
+          "path": "crates/trading/src/strategy/mod.rs",
+          "line": 2444,
+          "end_line": 2487
+        }
+      ],
+      "stage": 4,
+      "row": 0
+    },
+    {
+      "id": "exec",
+      "type": "backend",
+      "label": "ExecutionEngine",
+      "sublabel": "命令路由 · 回报应用",
+      "explanation": "将已验证命令送给匹配的客户端。接受实时或模拟执行事件；应用订单、成交、持仓及其事件。",
+      "sources": [
+        {
+          "path": "crates/execution/src/engine/mod.rs",
+          "line": 2543,
+          "end_line": 2625
+        },
+        {
+          "path": "crates/execution/src/engine/mod.rs",
+          "line": 3354,
+          "end_line": 3446
+        },
+        {
+          "path": "crates/live/src/runner.rs",
+          "line": 615,
+          "end_line": 665
+        }
+      ],
+      "stage": 4,
+      "row": 2
+    },
+    {
+      "id": "state",
+      "type": "database",
+      "label": "Cache / Portfolio",
+      "sublabel": "索引 · 余额 · PnL",
+      "explanation": "Cache 保存工作状态，Portfolio 用账户、订单、持仓和价格事件更新余额、保证金、估值和统计输入。",
+      "sources": [
+        {
+          "path": "crates/common/src/cache/mod.rs",
+          "line": 565,
+          "end_line": 617
+        },
+        {
+          "path": "crates/portfolio/src/portfolio.rs",
+          "line": 312,
+          "end_line": 391
+        },
+        {
+          "path": "crates/execution/src/engine/mod.rs",
+          "line": 3354,
+          "end_line": 3446
+        }
+      ],
+      "stage": 3,
+      "row": 1
+    },
+    {
+      "id": "audit",
+      "type": "database",
+      "label": "可选记录",
+      "sublabel": "Writer / Event Store",
+      "explanation": "Streaming Writer 可按配置订阅行情等记录。Event Store 使用独立捕获机制接收支持的业务命令、事件和运行证据。",
+      "sources": [
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 198,
+          "end_line": 255
+        },
+        {
+          "path": "crates/event_store/src/capture/adapter.rs",
+          "line": 190,
+          "end_line": 239
+        },
+        {
+          "path": "crates/event_store/src/writer/mod.rs",
+          "line": 252,
+          "end_line": 289
+        }
+      ],
+      "stage": 3,
+      "row": 4
+    }
+  ],
+  "flows": [
+    {
+      "id": "feed-to-adapters",
+      "from": "feed",
+      "to": "adapters",
+      "label": "行情 / 回报",
+      "variant": "emphasis"
+    },
+    {
+      "id": "adapters-to-data",
+      "from": "adapters",
+      "to": "data",
+      "label": "DataEvent",
+      "variant": "emphasis"
+    },
+    {
+      "id": "history-to-replay",
+      "from": "history",
+      "to": "replay",
+      "label": "DataBatch",
+      "variant": "emphasis"
+    },
+    {
+      "id": "replay-to-sim",
+      "from": "replay",
+      "to": "sim",
+      "label": "① 适用行情",
+      "variant": "emphasis"
+    },
+    {
+      "id": "replay-to-data",
+      "from": "replay",
+      "to": "data",
+      "label": "② 行情行",
+      "variant": "emphasis"
+    },
+    {
+      "id": "data-to-strategy",
+      "from": "data",
+      "to": "strategy",
+      "label": "订阅主题",
+      "variant": "emphasis"
+    },
+    {
+      "id": "strategy-to-risk",
+      "from": "strategy",
+      "to": "risk",
+      "label": "普通订单",
+      "variant": "security"
+    },
+    {
+      "id": "risk-to-exec",
+      "from": "risk",
+      "to": "exec",
+      "label": "通过校验",
+      "variant": "security"
+    },
+    {
+      "id": "exec-to-adapters",
+      "from": "exec",
+      "to": "adapters",
+      "label": "实盘委托",
+      "variant": "dashed"
+    },
+    {
+      "id": "adapters-to-exec",
+      "from": "adapters",
+      "to": "exec",
+      "label": "订单 / 报告",
+      "variant": "dashed"
+    },
+    {
+      "id": "exec-to-sim",
+      "from": "exec",
+      "to": "sim",
+      "label": "模拟委托",
+      "variant": "dashed"
+    },
+    {
+      "id": "sim-to-exec",
+      "from": "sim",
+      "to": "exec",
+      "label": "模拟回报",
+      "variant": "emphasis"
+    },
+    {
+      "id": "exec-to-state",
+      "from": "exec",
+      "to": "state",
+      "label": "订单 / 持仓"
+    },
+    {
+      "id": "data-to-state",
+      "from": "data",
+      "to": "state",
+      "label": "行情 / 品种"
+    },
+    {
+      "id": "exec-to-audit",
+      "from": "exec",
+      "to": "audit",
+      "label": "经总线捕获",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "right"
+    },
+    {
+      "id": "adapters-to-feed",
+      "from": "adapters",
+      "to": "feed",
+      "label": "出站委托",
+      "fromSide": "top",
+      "toSide": "top",
+      "route": "top-channel",
+      "variant": "dashed"
+    },
+    {
+      "id": "exec-to-strategy",
+      "from": "exec",
+      "to": "strategy",
+      "label": "订单 / 持仓回调",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "data-to-audit",
+      "from": "data",
+      "to": "audit",
+      "label": "配置订阅行情",
+      "fromSide": "bottom",
+      "toSide": "left",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "实时入口",
+      "items": [
+        "DataEvent 经 AsyncRunner 进入 DataEngine。订单事件进入 ExecutionEngine，报告进入对账端点，账户状态可直接进入 Portfolio。",
+        "执行客户端把委托提交到场所，收到回报后重新通过运行时派发。订单与持仓事件也可能回到策略回调。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "回测顺序",
+      "items": [
+        "以 ts_init 推进，同一行先交模拟交易所，再进 DataEngine。随后排空命令、处理撮合队列，时间戳切换时处理剩余定时器。",
+        "执行分支由运行环境与已注册客户端选择。普通委托先过风控，本地触发与算法分支见分析文档。"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "记录与恢复",
+      "items": [
+        "Cache / Portfolio 是在线工作状态。可选 Feather Writer 及 Event Store 属不同存储路径，依赖配置和捕获覆盖。",
+        "Event Store 日志、快照和侧车标记可供恢复或取证，行情重建可能还需要匹配的历史 Catalog 切片。"
+      ]
+    }
+  ]
+}

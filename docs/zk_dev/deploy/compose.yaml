@@ -1,0 +1,80 @@
+name: zk-nautilus
+
+services:
+  postgres:
+    image: public.ecr.aws/docker/library/postgres:18.6-alpine3.23@sha256:dec395d8c09c45609d6deb5c2388a07882d64fa59b1d98c1895792e085f57888
+    environment:
+      POSTGRES_USER: nautilus
+      POSTGRES_DB: nautilus
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      PGDATA: /var/lib/postgresql/18/docker
+    secrets:
+      - postgres-password
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - type: bind
+        source: /Users/f27/local_data/zk_n_data/postgres
+        target: /var/lib/postgresql
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "nautilus", "-d", "nautilus"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: public.ecr.aws/docker/library/redis:8.10.2-alpine3.23@sha256:0bf6577d7774e592b29d093e3ac9390eb91e13d72c21e506afce736de5e0eeb0
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - type: bind
+        source: /Users/f27/local_data/zk_n_data/redis
+        target: /data
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  nautilus:
+    profiles: ["tools"]
+    image: zk-nautilus:local
+    build:
+      context: ../../..
+      dockerfile: docs/zk_dev/deploy/Dockerfile
+      target: application
+    user: "${ZK_UID:-501}:${ZK_GID:-20}"
+    working_dir: /workspace
+    command: ["python", "-I", "-c", "import nautilus_trader; print(nautilus_trader.__version__)"]
+    environment:
+      NAUTILUS_PATH: /data
+    secrets:
+      - postgres-password
+    volumes:
+      - type: bind
+        source: /Users/f27/local_data/zk_n_data/workspace
+        target: /workspace
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /Users/f27/local_data/zk_n_data/catalog
+        target: /data/catalog
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /Users/f27/local_data/zk_n_data/runs
+        target: /data/runs
+        bind:
+          create_host_path: false
+
+secrets:
+  postgres-password:
+    file: /Users/f27/local_data/zk_n_data/config/postgres-password

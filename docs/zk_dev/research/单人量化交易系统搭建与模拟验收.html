@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>单人量化交易系统搭建与模拟验收</title>
+<style>
+  :root { --ink: #172824; --muted: #4d625b; --accent: #14614f; --line: #ccd9d0; --wash: #e6efe9; --paper: #f5f7f4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); background: var(--paper); font: 16px/1.75 "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+  a { color: var(--accent); text-underline-offset: .2em; }
+  :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+  .wrap { width: min(100% - 2 * clamp(16px, 5vw, 64px), 1080px); margin-inline: auto; }
+  .skip { position: absolute; left: 1rem; top: -6rem; padding: .45rem .7rem; background: white; }
+  .skip:focus { top: .5rem; }
+  header { background: #152f28; color: #f3fbf6; padding: clamp(32px, 6vw, 78px) 0 clamp(25px, 5vw, 54px); }
+  header p { color: #d4e7dd; font-size: 1.08rem; margin: 1rem 0 0; }
+  h1, h2, h3 { line-height: 1.3; text-wrap: balance; }
+  h1 { margin: 0; font-size: clamp(2rem, 5.6vw, 4rem); letter-spacing: -.035em; }
+  h2 { margin: 0 0 1rem; font-size: clamp(1.55rem, 3.6vw, 2.35rem); letter-spacing: -.025em; }
+  h3 { margin: 1.45rem 0 .45rem; font-size: 1.2rem; }
+  p { margin: .5rem 0 .85rem; max-width: 49rem; }
+  nav { border-bottom: 1px solid var(--line); }
+  nav ul { margin-block: 0; padding: .6rem 0; display: flex; flex-wrap: wrap; gap: .15rem 1.2rem; list-style: none; }
+  nav a { display: inline-block; padding: .22rem 0; font-size: .92rem; }
+  section { padding-block: clamp(28px, 4.4vw, 54px); border-bottom: 1px solid var(--line); }
+  section:target { scroll-margin-top: 1rem; }
+  ol, ul { padding-left: 1.4rem; margin: .6rem 0 1rem; }
+  li { margin-block: .38rem; }
+  .callout { margin-top: 1.1rem; padding: .7rem 1rem; background: var(--wash); border-left: 3px solid var(--accent); }
+  .callout p { margin: .15rem 0; }
+  .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .6rem 1rem; list-style: none; padding: 0; }
+  .flow li { border-top: 2px solid var(--accent); padding-top: .5rem; }
+  .flow a { font-weight: 700; }
+  .flow p { margin: .32rem 0 0; font-size: .92rem; }
+  .table-wrap { overflow: auto; margin: .9rem 0 1.1rem; border: 1px solid var(--line); background: #fff; }
+  table { min-width: 570px; width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; line-height: 1.55; }
+  th, td { vertical-align: top; padding: .56rem .72rem; border-bottom: 1px solid var(--line); }
+  thead th { background: var(--wash); }
+  tbody tr:last-child > * { border-bottom: 0; }
+  th[scope="row"] { width: 21%; }
+  code { font: .9em/1.5 ui-monospace, "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+  pre { max-width: 49rem; margin: .7rem 0 1rem; padding: .7rem .9rem; overflow: auto; background: #fff; border: 1px solid var(--line); }
+  pre code { overflow-wrap: normal; }
+  .refs { color: var(--muted); font-size: .9rem; }
+  footer { padding-block: 1rem 2rem; }
+  @media (max-width: 640px) { .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media print {
+    body, header { background: #fff; color: #161616; font-size: 10pt; }
+    header { padding: 12pt 0; }
+    header p { color: var(--ink); }
+    nav, .skip { display: none; }
+    .wrap { width: 100%; }
+    section { padding-block: 13pt; }
+    .table-wrap { overflow: visible; }
+    table { min-width: 0; }
+    h2, h3 { break-after: avoid; }
+    tr, .flow li { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+<header>
+  <div class="wrap">
+    <h1>单人量化交易系统<br>搭建与模拟验收</h1>
+    <p>用一个低频策略跑通数据、决策、订单和账本。完成历史回测、影子运行、本地模拟，以及有条件的券商模拟联调，交付可复跑的验收证据。</p>
+  </div>
+</header>
+<nav aria-label="文档目录">
+  <ul class="wrap">
+    <li><a href="#scope">范围与选型</a></li>
+    <li><a href="#design">最小系统</a></li>
+    <li><a href="#baseline">本地基线</a></li>
+    <li><a href="#history">历史回测</a></li>
+    <li><a href="#simulation">模拟运行</a></li>
+    <li><a href="#acceptance">故障验收</a></li>
+    <li><a href="#finish">结项</a></li>
+  </ul>
+</nav>
+<main id="main" class="wrap" tabindex="-1">
+<section id="scope">
+  <h2>首版范围与选型</h2>
+  <p><strong>工作假设</strong>为单人、单机、一个策略、一个市场、一个币种、一个模拟账户。沿用现有设计，以股票或 ETF 日线、只做多和整数份额起步。先验一个标的，双标的用来查排序、数据时点和资金约束。目标市场、券商和行情源留待确认，合成数据阶段可直接开始。</p>
+  <ol class="flow" aria-label="实施顺序">
+    <li><a href="#baseline">跑通账本</a><p>单标的模板与双标的手算题。</p></li>
+    <li><a href="#history">回测真实历史</a><p>冻结输入，验证时点、成本和留样。</p></li>
+    <li><a href="#simulation">跑通模拟闭环</a><p>影子决策、本地撮合、目标通道纸面联调。</p></li>
+    <li><a href="#finish">归档验收</a><p>复跑、恢复、对账，记录通道验证状态。</p></li>
+  </ol>
+  <div class="table-wrap" role="region" aria-label="工具选择，可横向滚动" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">任务</th><th scope="col">首版做法</th><th scope="col">何时引入其他工具</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">回测与记账</th><td>从现有 Python 标准库原型和小型 CSV 快照开始。保留确定性事件顺序及 <code>Decimal</code> 金额计算。</td><td>规则调仓需要第二套结果核对，且样本符合原报告核查过的数据契约时，可用 QuantJourney-BT 做对照。策略确实依赖横截面训练与预测时，再考虑 Qlib。</td></tr>
+        <tr><th scope="row">执行与恢复</th><td>先用本地模拟把订单状态、暂停与恢复测通。目标券商提供合适的模拟 API 时，选一条接入路径验证。</td><td>需要事件驱动回放或复用完整订单模型时，优先验收 NautilusTrader。券商原生模拟 API 更容易覆盖目标订单和账户查询时，直接联调原生路径。接入前锁定版本，以相同样例对账。</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="refs"><a href="单人量化交易系统选型与扩展路线.html#selection">原报告的候选框架与输入边界</a> · <a href="四个量化框架横向分析.html">四个框架的横向分析</a></p>
+  <div class="callout"><p><strong>交付边界</strong>为模拟验收结束。程序仅装载本地模拟执行器或已确认的券商模拟账户通道。真实交易账户、下单凭证和下单入口均在本阶段范围外。</p></div>
+</section>
+
+<section id="design">
+  <h2>一个本地进程跑完整条链</h2>
+  <p>数据校验 → 按时点读入 → 策略生成目标股数 → 风控与订单意图 → 模拟回报 → 账户记账和对账。各模式复用策略和风控规则，按环境切换时钟、数据输入和执行通道。</p>
+  <div class="table-wrap" role="region" aria-label="模块与记录约定，可横向滚动" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">模块</th><th scope="col">最小约定</th><th scope="col">检验方法</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">数据与时钟</th><td>记录标的 ID、交易日、事件时间、实际可用时间、来源和快照。用目标市场日历排程，统一时区，按时间、事件优先级、稳定序号重放。</td><td>决策输入满足 <code>available_at &lt;= decision_at</code>。完整 OHLCV 只在该行可用后进入策略视图。同一时刻先登记已可用输入，再决策。</td></tr>
+        <tr><th scope="row">策略与风控</th><td>策略输出带 <code>decision_id</code>、时点、有效期和版本的目标股数。订单差额等于目标股数减去已确认持仓，再减去同标的、与目标一致的在途净量。发现状态未知或冲突挂单时，先查询和处理旧单。</td><td>下单前核对交易时段、行情新鲜度、最小交易单位、可用现金与在途占用、单笔和总持仓限额。拒绝时记录原因。</td></tr>
+        <tr><th scope="row">订单与成交</th><td>发送前持久化意图和稳定的客户端订单 ID，由同一意图关联券商订单 ID、成交 ID、状态、时间、数量、价格和费用。回报按账户及券商成交标识去重。</td><td>可从决策查到每笔成交；重启后可识别已提交订单。挂单仅占用额度，确认成交后才更新仓位与成交现金。</td></tr>
+        <tr><th scope="row">账本与归档</th><td>保存起始仓位和现金、成交、费用、期末现金、持仓、估值与未结订单。回测导出 CSV 即可；模拟执行选一个可恢复的本地状态来源，例如 SQLite 或所选执行框架的持久化机制。</td><td>每个已确认成交只更新一次现金和持仓。现金、持仓与净值能由明细重算，重启后用同一时点的模拟账户快照复核本地状态。</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>入口和产物约定</h3>
+  <p>完成首版后可用同一个脚本入口运行下面四种模式。命令为拟实现示例，现有可执行入口见下一节。每次运行解析并保存生效配置。纸面通道参数由目标券商确定，凭证单独加载。</p>
+  <pre><code>python3 run.py backtest --config test.toml
+python3 run.py shadow   --config test.toml
+python3 run.py simulate --config test.toml
+python3 run.py paper    --config paper.toml</code></pre>
+  <p><code>runs/&lt;run_id&gt;/</code> 至少有运行清单、决策、订单、成交、估值和日志。清单写明模式、策略与依赖版本、有效配置、数据校验和及完成状态。模拟运行再附账户快照、差异和恢复实测记录。历史输出先写临时目录，完成校验后再发布。</p>
+  <p class="refs"><a href="../../交易/学习/回测系统/01-架构设计.md">现有回测架构和事件顺序</a> · <a href="../../交易/学习/回测系统/03-技术选型与实施验收.md">账本精度、费用与归档约定</a></p>
+</section>
+
+<section id="baseline">
+  <h2>第一步 · 先跑已有算例</h2>
+  <p>用 Python 3.11 或更高版本。从原型文档复制第一个完整 Python 代码块，保存为 <code>mini_backtest_v1.py</code>，在文件所在目录执行。模板使用标准库。</p>
+  <pre><code>python3 mini_backtest_v1.py</code></pre>
+  <p>本次用 Python 3.12.2 复跑两次，输出一致。逐日净值为 <strong>1,000 → 1,000 → 994 → 999 → 999 元</strong>，模板内置的 D5 行情扰动断言通过。双标的用例按练习表补实现。</p>
+  <div class="table-wrap" role="region" aria-label="固定算例与预期结果，可横向滚动" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">固定算例</th><th scope="col">执行预期</th><th scope="col">账本与时点预期</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">单标的原型</th><td>D3 开盘买 1 股 @107，D4 开盘卖 1 股 @108，每边费用 1 元。</td><td>两笔成交，期末净值 999 元。将 D5 行情改成 99,999 元，D4 及以前决策与估值保持一致。</td></tr>
+        <tr><th scope="row">双标的原题</th><td>D2 选乙，D4 选甲。甲的公告在 D4 16:45 入库，晚于 16:30 决策。</td><td>共 4 笔成交，费用 4 元，期末净值 1,006 元。</td></tr>
+        <tr><th scope="row">双标的公告提前</th><td>将公告入库时间改为 D4 16:25。D4 决策排除甲，第二段持有现金。</td><td>共 2 笔成交，费用 2 元，期末净值 1,002 元。原题中晚于决策的公告被修改时，该决策保持一致。</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><strong>过关条件</strong>为决策、逐笔成交、现金、持仓、费用和估值均可与答案逐项核对。同一代码、配置和数据重跑，业务流水一致。补齐缺开盘价、现金不足和重复成交编号的用例，分别确认跳过理由、现金约束和账本幂等性。</p>
+  <p class="refs"><a href="../../交易/学习/回测系统/04-最小可行原型实战（V1代码模板与验收）.md">单标的可执行模板</a> · <a href="../../交易/学习/12-双标的研究练习与答案.md">双标的输入与逐笔答案</a></p>
+</section>
+
+<section id="history">
+  <h2>第二步 · 用真实历史行情回测</h2>
+  <ol>
+    <li><strong>定目标。</strong>在配置里写清市场、时区、交易日历、标的与币种、数据来源、日线何时可用、策略决策时间、测试区间、期初资金及费用精度。并行确认目标券商有无模拟账户 API、所需行情权限和一种必需订单类型。</li>
+    <li><strong>冻结一份输入。</strong>验证交易日完整性、重复行、标的映射、停牌或缺行、价格口径与行情可用时间。复权序列可供信号使用，模拟成交和记账使用交易口径。遇到未支持的拆分或分红，记录并停止该样本，或先补记账规则再验收。</li>
+    <li><strong>先定成交和评估口径，再跑数据。</strong>盘后使用当时可见的数据生成目标，由交易日历找到下一有效时段。历史先用下一交易日开盘价作成交参考，显式配置费用和滑点。冻结开发区间、样本外区间及现金基准与简单持有基准，按同区间、同币种和同估值频率比较。</li>
+    <li><strong>核对最先出现的差异。</strong>同时保存默认成本和上调成本结果。报告成交数、净收益、回撤、换手和总成本。核对首尾成交及拒单样本，从决策输入复核到估值。样本外结果单独保存，以便独立判断策略表现。</li>
+  </ol>
+  <div class="callout"><p><strong>过关证据</strong>包括可重新取得的快照、两次一致的关键业务流水以及逐笔对账。模拟阶段若采用不同成交时点或订单类型，在报告中列出差异，并记录实际提交、成交时刻和价格供复核。</p></div>
+  <p class="refs"><a href="../../交易/学习/回测系统/02-搭建前置准备与技术知识.md">历史行情、交易日历与复权准备</a></p>
+</section>
+
+<section id="simulation">
+  <h2>第三步 · 从影子运行到券商模拟联调</h2>
+  <div class="table-wrap" role="region" aria-label="三种模拟运行模式，可横向滚动" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">模式</th><th scope="col">怎样跑</th><th scope="col">通过证据</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">影子运行</th><td>按策略周期读取目标行情，经同一策略与风控输出目标和拟下单意图。执行层不开启写单。可重放采集片段定位差异。</td><td>捕获行情实际到达、决策、订单意图及跳过时间。同一输入和初始持仓重放时，目标与风控结果一致。延迟或缺行情时有明确暂停记录。</td></tr>
+        <tr><th scope="row">本地模拟</th><td>用录制或实时行情驱动本地成交模型。正常路径至少覆盖一次完整开仓和平仓；用可重放样本覆盖部分成交、拒单、断线等分支。采用 NautilusTrader 时，可评估其 Sandbox 路径。</td><td>订单、成交、现金、费用、持仓和估值能核对，故障可复演，暂停与重启后状态可恢复。<a href="https://nautilustrader.io/docs/latest/concepts/architecture/#environment-contexts">NautilusTrader Sandbox 文档</a></td></tr>
+        <tr><th scope="row">券商模拟账户</th><td>仅启用已确认的模拟端点和账户，启动前查询并核对账户标识。先手动触发一次所需订单类型的联调，观察受理、挂单查询、成交或撤单，再按策略周期运行。</td><td>保留真实收到的模拟账户回报和日终对账。券商无法稳定触发的分支用本地故障用例补测，标明证据来自本地。券商模拟结果受其撮合模型限制。<a href="https://www.interactivebrokers.com/support/faq/content/limitations-paper-trading-account-35807733">IBKR 模拟账户限制示例</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>单人值守流程</h3>
+  <ol>
+    <li><strong>运行前。</strong>按市场日历检查当天任务，确认版本、模式、行情时效、模拟账户、初始现金持仓和未结单。先对账，再启用模拟写单。连接或账户身份无法确认时保持暂停。</li>
+    <li><strong>运行中。</strong>记录每个计划决策周期及其结果。行情过期、提交状态未知或发现账户差异时暂停新增，继续接收回报和查询状态；按预设规则撤销模拟挂单并记录确认结果。</li>
+    <li><strong>收盘后。</strong>以相同账户、币种和截止时点对比未结订单、当日成交、费用、持仓及对应口径的现金余额。记录费用迟到、结算时间或券商余额字段造成的差异，无法解释时保持暂停。归档当日记录和下一次启动状态。</li>
+  </ol>
+  <p>日线可先安排五个交易日观察，再按实际决策次数调整。至少看到一次策略的完整模拟交易闭环。罕见故障用定向样本复演，券商联调状态以实际收到的回报为准。</p>
+</section>
+
+<section id="acceptance">
+  <h2>故障验收 · 检查系统怎么停与恢复</h2>
+  <p>每项记录输入或操作、预期结果、实际结果及证据位置。先在本地注入故障，再按券商模拟环境实际可覆盖的场景联调。</p>
+  <div class="table-wrap" role="region" aria-label="故障用例和预期结果，可横向滚动" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">用例</th><th scope="col">怎么触发</th><th scope="col">预期结果</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">错账户或缺身份</th><td>用错误的模拟账户标识或缺少账户确认。</td><td>启动失败，整个过程中没有写单请求。</td></tr>
+        <tr><th scope="row">陈旧行情与额度不足</th><td>缺一根必需日线、提供过期行情，或让在途委托占满额度。</td><td>阻止相关新单，日志区分缺行情、行情过期和额度不足。</td></tr>
+        <tr><th scope="row">拒单</th><td>模拟通道返回明确拒绝。</td><td>保留拒绝原因，释放相应预留额度，无成交入账。</td></tr>
+        <tr><th scope="row">部分成交与撤单</th><td>委托 10 股，成交 4 股后撤余量；再测撤单请求与成交交错。</td><td>先按 4 股入账，6 股仍在途；最终按确认成交量和撤单结果关闭订单。重复成交不重复记账，较早状态回报不回退终态。</td></tr>
+        <tr><th scope="row">提交超时</th><td>发单成功后丢失确认，再重跑相同决策。</td><td>持久化状态为未知并暂停新单。按客户端订单 ID 查订单、成交及持仓。确认已受理就接回原订单；只有确认原单未受理后才重新评估是否提交。</td></tr>
+        <tr><th scope="row">断线与重启</th><td>有挂单时断开连接或终止进程，重启后回放同一回报。</td><td>先查未结订单、成交、持仓、余额并完成对账。成交只入账一次，已提交意图不重复发单，人工确认后恢复。</td></tr>
+        <tr><th scope="row">人工暂停与恢复</th><td>有在途订单时手动暂停，再产生一条新决策。</td><td>新单被阻止，已有订单回报继续入账，按规则允许模拟撤单。对账后手动恢复。</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="finish">
+  <h2>结项 · 留下一份能从头复跑的记录</h2>
+  <ul>
+    <li><strong>可启动。</strong>记录启动与停止命令，固定版本和配置。单、双标的算例及历史快照可独立重跑。</li>
+    <li><strong>可解释。</strong>给定任意一笔模拟成交，可以反查订单、决策和数据输入，重算费用、现金和持仓。</li>
+    <li><strong>可恢复。</strong>保存异常用例结果、暂停与恢复记录及日终对账。所有未结订单均有明确来源和状态，账本差异已消除或能以有证据的时间与口径差异解释。</li>
+    <li><strong>可辨识验收范围。</strong>影子、本地模拟和券商模拟联调分别记录通过、失败或未验证。若目标券商没有合适的模拟通道，交付「本地模拟闭环通过，目标券商通道待验证」。</li>
+  </ul>
+  <div class="callout"><p>结项后停止在测试环境。真实成交、真实滑点、市场冲击和真实账户表现留为未验证项。</p></div>
+</section>
+</main>
+<footer class="wrap"><p class="refs">2026 年 11 月 27 日 · <a href="单人量化交易系统选型与扩展路线.html">原始选型报告</a></p></footer>
+</body>
+</html>

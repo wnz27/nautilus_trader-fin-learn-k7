@@ -1,0 +1,741 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "NautilusTrader 架构总览",
+    "locale": "zh-CN",
+    "output": ".archify/architecture-nautilustrader-20261127-120000/nautilustrader-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/wnz27/nautilus_trader-fin-learn-k7",
+      "revision": "82546a128c6ae25bfde04195dbf99ae6590c0ef5",
+      "provider": "github"
+    },
+    "feedback_links": false
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "api",
+      "type": "frontend",
+      "label": "开发入口",
+      "sublabel": "Rust · Python / PyO3",
+      "explanation": "Rust 可按需组合 crate。Python 包以 PyO3 扩展执行核心逻辑，稳定的公开导入路径由 python/nautilus_trader 的薄包装提供。",
+      "sources": [
+        {
+          "path": "Cargo.toml",
+          "line": 1,
+          "end_line": 59
+        },
+        {
+          "path": "crates/pyo3/src/lib.rs",
+          "line": 93,
+          "end_line": 199
+        }
+      ],
+      "pos": [
+        40,
+        48
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "live",
+      "type": "backend",
+      "label": "实盘节点",
+      "sublabel": "LiveNode · AsyncRunner",
+      "explanation": "负责客户端连接、事件队列、启动和周期性对账、关停。Sandbox 是 LiveNode 的市场数据加模拟执行组合。",
+      "sources": [
+        {
+          "path": "crates/live/src/node/mod.rs",
+          "line": 449,
+          "end_line": 528
+        },
+        {
+          "path": "crates/live/src/node/builder.rs",
+          "line": 567,
+          "end_line": 630
+        },
+        {
+          "path": "crates/live/src/runner.rs",
+          "line": 615,
+          "end_line": 665
+        }
+      ],
+      "pos": [
+        262,
+        48
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "backtest",
+      "type": "backend",
+      "label": "回测节点",
+      "sublabel": "回放 · SimulatedExchange",
+      "explanation": "节点可从 Catalog 驱动批量或流式运行，低层 Engine 也接收进程内数据。复用 Kernel，使用仿真时钟和本地交易所。",
+      "sources": [
+        {
+          "path": "crates/backtest/src/node.rs",
+          "line": 167,
+          "end_line": 217
+        },
+        {
+          "path": "crates/backtest/src/engine.rs",
+          "line": 956,
+          "end_line": 1027
+        }
+      ],
+      "pos": [
+        262,
+        184
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "kernel",
+      "type": "backend",
+      "label": "NautilusKernel",
+      "sublabel": "装配 · 时钟 · 生命周期",
+      "explanation": "构造并连接共享组件，管理启动和关停。节点按环境选择 ClockFactory，配置才启用数据目录、输出流或事件存储。",
+      "sources": [
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 383,
+          "end_line": 425
+        },
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 464,
+          "end_line": 489
+        },
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 428,
+          "end_line": 459
+        }
+      ],
+      "pos": [
+        494,
+        48
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "clients",
+      "type": "backend",
+      "label": "客户端适配器",
+      "sublabel": "Data / Exec · Network",
+      "explanation": "交易所或供应商的协议、认证、精度与标识映射位于适配器边缘。实时后台任务把标准消息交回节点。回测使用自己的模拟执行客户端。",
+      "sources": [
+        {
+          "path": "crates/common/src/factories/client.rs",
+          "line": 47,
+          "end_line": 99
+        },
+        {
+          "path": "crates/common/src/clients/execution.rs",
+          "line": 106,
+          "end_line": 170
+        },
+        {
+          "path": "crates/adapters/binance/src/spot/data.rs",
+          "line": 1039,
+          "end_line": 1080
+        }
+      ],
+      "pos": [
+        262,
+        320
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "venues",
+      "type": "external",
+      "label": "交易所与数据供应商",
+      "sublabel": "行情 · 交易 · 回报",
+      "explanation": "真实网络服务提供市场数据和执行回报，接收交易命令。不同场所会选用不同传输与认证机制。",
+      "sources": [
+        {
+          "path": "crates/network/src/lib.rs",
+          "line": 104,
+          "end_line": 114
+        },
+        {
+          "path": "crates/adapters/binance/src/spot/data.rs",
+          "line": 1039,
+          "end_line": 1080
+        },
+        {
+          "path": "crates/adapters/binance/src/spot/execution.rs",
+          "line": 982,
+          "end_line": 1024
+        }
+      ],
+      "pos": [
+        40,
+        320
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "data",
+      "type": "backend",
+      "label": "DataEngine",
+      "sublabel": "订阅 · 请求 · 行情派发",
+      "explanation": "管理客户端路由、请求响应、订单簿维护和数据衍生。标准行情按类型缓存、发布，支持目录读取和条件性回写。",
+      "sources": [
+        {
+          "path": "crates/data/src/engine/mod.rs",
+          "line": 1792,
+          "end_line": 1840
+        },
+        {
+          "path": "crates/data/src/engine/dispatch.rs",
+          "line": 160,
+          "end_line": 197
+        },
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 428,
+          "end_line": 459
+        }
+      ],
+      "pos": [
+        494,
+        320
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "bus",
+      "type": "messagebus",
+      "label": "MessageBus",
+      "sublabel": "类型化端点 · 发布订阅",
+      "explanation": "节点线程内路由命令、事件、发布订阅和相关联请求响应。可选 backing 提供跨进程消息，内核组件仍在所属线程执行。",
+      "sources": [
+        {
+          "path": "crates/common/src/msgbus/mod.rs",
+          "line": 197,
+          "end_line": 265
+        },
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 464,
+          "end_line": 489
+        },
+        {
+          "path": "crates/live/src/runner.rs",
+          "line": 615,
+          "end_line": 665
+        }
+      ],
+      "pos": [
+        724,
+        320
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "trader",
+      "type": "backend",
+      "label": "Trader / Trading",
+      "sublabel": "Actor · Strategy · Algo",
+      "explanation": "Trader 管理用户组件生命周期。普通策略订单提交给风控，具备配置的订单先交本地模拟器或执行算法；两者各按其命令入口与路由规则处理。",
+      "sources": [
+        {
+          "path": "crates/system/src/trader.rs",
+          "line": 109,
+          "end_line": 151
+        },
+        {
+          "path": "crates/trading/src/strategy/mod.rs",
+          "line": 2444,
+          "end_line": 2487
+        },
+        {
+          "path": "crates/system/src/kernel.rs",
+          "line": 464,
+          "end_line": 489
+        }
+      ],
+      "pos": [
+        962,
+        320
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "risk",
+      "type": "security",
+      "label": "RiskEngine",
+      "sublabel": "交易状态 · 额度 · 节流",
+      "explanation": "普通提交经过风控与节流。拒绝形成适当的业务事件；撤单和本地仿真有各自路径。",
+      "sources": [
+        {
+          "path": "crates/risk/src/engine/mod.rs",
+          "line": 584,
+          "end_line": 665
+        },
+        {
+          "path": "crates/trading/src/strategy/mod.rs",
+          "line": 2444,
+          "end_line": 2487
+        }
+      ],
+      "pos": [
+        962,
+        492
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "exec",
+      "type": "backend",
+      "label": "ExecutionEngine",
+      "sublabel": "路由 · 订单 · 持仓",
+      "explanation": "按客户端或场所路由执行；应用订单与成交事件，更新订单与持仓，发出事件并通知 Portfolio。LiveNode 管理对账调度，ExecutionManager 协调。",
+      "sources": [
+        {
+          "path": "crates/execution/src/engine/mod.rs",
+          "line": 2543,
+          "end_line": 2625
+        },
+        {
+          "path": "crates/execution/src/engine/mod.rs",
+          "line": 3354,
+          "end_line": 3446
+        },
+        {
+          "path": "crates/live/src/runner.rs",
+          "line": 615,
+          "end_line": 665
+        }
+      ],
+      "pos": [
+        724,
+        492
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "portfolio",
+      "type": "backend",
+      "label": "Portfolio",
+      "sublabel": "账户 · PnL · 敞口",
+      "explanation": "从订单、持仓、账户和市场数据推导余额、保证金、PnL、敞口和统计输入。接收账户状态也可走直接端点。",
+      "sources": [
+        {
+          "path": "crates/portfolio/src/portfolio.rs",
+          "line": 312,
+          "end_line": 391
+        },
+        {
+          "path": "crates/analysis/src/lib.rs",
+          "line": 83,
+          "end_line": 91
+        }
+      ],
+      "pos": [
+        724,
+        628
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "state",
+      "type": "database",
+      "label": "Cache",
+      "sublabel": "内存工作集 · 索引",
+      "explanation": "Cache 保存订单、持仓、账户、品种等和索引，多个引擎共用。可注入 CacheDatabaseAdapter，适配器可用受限只读 CacheView。",
+      "sources": [
+        {
+          "path": "crates/common/src/cache/mod.rs",
+          "line": 565,
+          "end_line": 617
+        },
+        {
+          "path": "crates/common/src/cache/view.rs",
+          "line": 23,
+          "end_line": 66
+        }
+      ],
+      "pos": [
+        494,
+        492
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "catalog",
+      "type": "database",
+      "label": "DataCatalog",
+      "sublabel": "Arrow · Parquet · DataFusion",
+      "explanation": "历史行情目录由配置连接；Parquet backend 可使用本地文件或对象存储。与 Cache backing 和 Event Store 各有独立用途。",
+      "sources": [
+        {
+          "path": "crates/persistence/src/backend/parquet/catalog/mod.rs",
+          "line": 473,
+          "end_line": 531
+        },
+        {
+          "path": "crates/backtest/src/node.rs",
+          "line": 468,
+          "end_line": 533
+        }
+      ],
+      "pos": [
+        40,
+        184
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "backing",
+      "type": "database",
+      "label": "缓存后端",
+      "sublabel": "Redis / PostgreSQL",
+      "explanation": "Redis 和 PostgreSQL 均可提供 Cache backing。Redis Streams 另有消息传输用途，Event Store 的日志与恢复独立配置。",
+      "sources": [
+        {
+          "path": "crates/infrastructure/src/redis/cache.rs",
+          "line": 1453,
+          "end_line": 1484
+        },
+        {
+          "path": "crates/infrastructure/src/sql/cache.rs",
+          "line": 337,
+          "end_line": 367
+        },
+        {
+          "path": "crates/common/src/cache/database.rs",
+          "line": 147,
+          "end_line": 174
+        }
+      ],
+      "pos": [
+        262,
+        520
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "eventstore",
+      "type": "database",
+      "label": "Event Store",
+      "sublabel": "可选 redb · 快照 / 恢复",
+      "explanation": "启用后通过接缝捕获消息和标记，写入运行日志，按序列与快照恢复。Redis 总线传输与本日志分开配置。",
+      "sources": [
+        {
+          "path": "crates/event_store/src/capture/adapter.rs",
+          "line": 205,
+          "end_line": 248
+        },
+        {
+          "path": "crates/event_store/src/kernel.rs",
+          "line": 613,
+          "end_line": 649
+        },
+        {
+          "path": "crates/event_store/src/backend/mod.rs",
+          "line": 20,
+          "end_line": 52
+        }
+      ],
+      "pos": [
+        962,
+        184
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "model",
+      "type": "backend",
+      "label": "Core / Model",
+      "sublabel": "定点数 · 行情 · 订单",
+      "explanation": "所有核心业务层共享底层领域契约和时间等基础语义。更多直接 Cargo 依赖见根目录分析文档矩阵。",
+      "sources": [
+        {
+          "path": "crates/model/src/lib.rs",
+          "line": 126,
+          "end_line": 147
+        },
+        {
+          "path": "crates/core/src/lib.rs",
+          "line": 78,
+          "end_line": 96
+        },
+        {
+          "path": "crates/model/src/types/fixed.rs",
+          "line": 86,
+          "end_line": 118
+        }
+      ],
+      "pos": [
+        40,
+        520
+      ],
+      "size": [
+        158,
+        64
+      ]
+    },
+    {
+      "id": "externalbus",
+      "type": "database",
+      "label": "Redis Streams",
+      "sublabel": "可选外部消息传输",
+      "explanation": "可选 MessageBus backing。发布端按配置发送，实盘节点可订阅外部输入。持久化工作状态和恢复由其他模块负责。",
+      "sources": [
+        {
+          "path": "crates/common/src/msgbus/backing.rs",
+          "line": 50,
+          "end_line": 89
+        },
+        {
+          "path": "crates/infrastructure/src/redis/msgbus.rs",
+          "line": 225,
+          "end_line": 269
+        }
+      ],
+      "pos": [
+        724,
+        184
+      ],
+      "size": [
+        158,
+        64
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "api-to-live",
+      "from": "api",
+      "to": "live",
+      "label": "实盘 / 沙盒",
+      "variant": "emphasis"
+    },
+    {
+      "id": "api-to-backtest",
+      "from": "api",
+      "to": "backtest",
+      "label": "仿真 / 回放",
+      "variant": "emphasis"
+    },
+    {
+      "id": "live-to-kernel",
+      "from": "live",
+      "to": "kernel",
+      "label": "生命周期"
+    },
+    {
+      "id": "backtest-to-kernel",
+      "from": "backtest",
+      "to": "kernel",
+      "label": "仿真时钟"
+    },
+    {
+      "id": "kernel-to-bus",
+      "from": "kernel",
+      "to": "bus",
+      "label": "装配与注册"
+    },
+    {
+      "id": "venues-to-clients",
+      "from": "venues",
+      "to": "clients",
+      "label": "行情 / 回报"
+    },
+    {
+      "id": "clients-to-data",
+      "from": "clients",
+      "to": "data",
+      "label": "标准行情",
+      "variant": "emphasis"
+    },
+    {
+      "id": "catalog-to-backtest",
+      "from": "catalog",
+      "to": "backtest",
+      "label": "历史批次",
+      "variant": "dashed"
+    },
+    {
+      "id": "data-to-bus",
+      "from": "data",
+      "to": "bus",
+      "label": "行情主题",
+      "variant": "emphasis"
+    },
+    {
+      "id": "bus-to-trader",
+      "from": "bus",
+      "to": "trader",
+      "label": "策略回调",
+      "variant": "emphasis"
+    },
+    {
+      "id": "trader-to-risk",
+      "from": "trader",
+      "to": "risk",
+      "label": "普通提交",
+      "variant": "emphasis"
+    },
+    {
+      "id": "risk-to-exec",
+      "from": "risk",
+      "to": "exec",
+      "label": "通过风控",
+      "variant": "emphasis"
+    },
+    {
+      "id": "exec-to-clients",
+      "from": "exec",
+      "to": "clients",
+      "label": "实盘委托"
+    },
+    {
+      "id": "clients-to-exec",
+      "from": "clients",
+      "to": "exec",
+      "label": "执行回报"
+    },
+    {
+      "id": "exec-to-portfolio",
+      "from": "exec",
+      "to": "portfolio",
+      "label": "订单 / 持仓"
+    },
+    {
+      "id": "exec-to-state",
+      "from": "exec",
+      "to": "state",
+      "label": "执行状态"
+    },
+    {
+      "id": "state-to-backing",
+      "from": "state",
+      "to": "backing",
+      "label": "可选后端",
+      "variant": "dashed"
+    },
+    {
+      "id": "clients-to-venues",
+      "from": "clients",
+      "to": "venues",
+      "label": "提交委托"
+    },
+    {
+      "id": "data-to-state",
+      "from": "data",
+      "to": "state",
+      "label": "行情 / 品种"
+    },
+    {
+      "id": "bus-to-eventstore",
+      "from": "bus",
+      "to": "eventstore",
+      "label": "配置捕获",
+      "variant": "dashed"
+    },
+    {
+      "id": "bus-to-externalbus",
+      "from": "bus",
+      "to": "externalbus",
+      "label": "可选传输",
+      "variant": "dashed"
+    },
+    {
+      "id": "model-to-state",
+      "from": "model",
+      "to": "state",
+      "label": "领域类型"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "共享内核与运行环境",
+      "items": [
+        "Kernel 装配 DataEngine、RiskEngine、ExecutionEngine、OrderEmulator、Portfolio、Trader、Cache 和 MessageBus。",
+        "回测将同一时间行先交模拟交易所，再交 DataEngine；实盘由 LiveNode 和 AsyncRunner 驱动。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "控制角色",
+      "items": [
+        "Strategy 生成意图，RiskEngine 审核，ExecutionEngine 负责订单与持仓的应用。OrderEmulator 管本地触发，ExecAlgorithm 管执行策略，MatchingEngine 管模拟撮合。",
+        "实盘命令和回报的箭头为逻辑关系，后台回报通过 AsyncRunner 派发。账户状态可直接送到 Portfolio。"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "三类持久化用途",
+      "items": [
+        "DataCatalog / Writer 保存历史行情和可选输出。Cache backing 服务工作状态，Redis MessageBus backing 服务外部传输。",
+        "可选 Event Store 采集配置范围内的消息和标记，支持恢复与取证。详见根目录分析文档的依赖矩阵。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "构建与扩展",
+      "items": [
+        "Core / Model 是底层契约，Common 提供消息、时钟、Cache 与客户端端口。Network / Cryptography 提供传输与认证。",
+        "PyO3、插件、指标、分析与测试基础设施按入口和任务选用，源码归属见根目录分析文档。"
+      ]
+    }
+  ]
+}
