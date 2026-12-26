@@ -12,15 +12,21 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from xml.etree import ElementTree
+from uuid import uuid4
+from xml.etree import ElementTree as ET
 
+from .archive import STREAMS
 from .archive import checksum
 from .archive import digest
 from .archive import download
 from .archive import fetch
+from .archive import next_month
 from .archive import periods
 from .archive import rows
+from .archive import save
 from .archive import source
+from .catalog import build
+from .catalog import snapshot
 from .market import DAY
 from .market import HOUR
 from .market import INTERVAL
@@ -29,12 +35,12 @@ from .market import funding
 
 
 SYMBOLS = ("BTCUSDT", "ETHUSDT")
-STREAMS = ("klines", "markPriceKlines")
 API = "https://fapi.binance.com/fapi/v1"
 BUCKET = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 
 
 def rules(symbol: str, info: dict) -> dict:
+    """Extract one matching linear perpetual and reject invalid exchange filters."""
     matches = [
         s
         for s in info["symbols"]
@@ -64,6 +70,7 @@ def rules(symbol: str, info: dict) -> dict:
 def extract_quotes(
     data: Iterable[list[str]], start: int, end: int
 ) -> dict[int, tuple[int, str, str]]:
+    """Retain the earliest visible bid and ask strictly after each hourly close."""
     quotes = {}
     for row in data:
         ts = int(row[6]) * MS
@@ -76,10 +83,12 @@ def extract_quotes(
 
 
 def midnight(day: date) -> int:
+    """Convert a UTC calendar date to integer nanoseconds since the epoch."""
     return (day - date(1970, 1, 1)).days * DAY
 
 
 def cutoff(root: Path, requested: str | None) -> date:
+    """Find the common exclusive end before downloading either contract."""
     today = datetime.now(UTC).date()
     end = date.fromisoformat(requested) + timedelta(days=1) if requested else today
     if requested and (end > today or end.day != 1):
@@ -94,16 +103,18 @@ def cutoff(root: Path, requested: str | None) -> date:
             for symbol in SYMBOLS:
                 for kind in STREAMS:
                     checksum(root / kind, source(symbol, kind, frequency, period))
-            return end
         except HTTPError as e:
             if requested or e.code != 404:
                 raise
             end -= timedelta(days=1)
+        else:
+            return end
 
 
 def funding_pages(
     symbol: str, start: int, end: int, request: Callable[[str], list]
 ) -> Iterator[tuple[int, str]]:
+    """Advance using raw exchange timestamps and check each page for mixed symbols."""
     cursor = (start + INTERVAL) // MS
     while cursor <= end // MS + 999:
         query = urlencode(
@@ -124,11 +135,87 @@ def funding_pages(
         cursor = last + 1
 
 
-def save(path: Path, value: object) -> None:
-    path.write_text(json.dumps(value, default=str, ensure_ascii=False, indent=2), encoding="utf-8")
+def _book_tickers(
+    symbol: str, start: date, end: date, request: Callable[[str], Path], get: Callable[[str], Path]
+) -> dict:
+    t0, stop = midnight(start), midnight(end)
+    quotes = {}
+    for freq in ("monthly", "daily"):
+        prefix = f"data/futures/um/{freq}/bookTicker/{symbol}/"
+        query = urlencode(
+            {
+                "list-type": 2,
+                "prefix": prefix,
+                "start-after": prefix + symbol + "-bookTicker-" + start.strftime("%Y-%m"),
+            }
+        )
+        listing = ET.parse(request(f"{BUCKET}?{query}"))  # noqa: S314 - fixed Binance HTTPS bucket
+        for key in listing.findall(".//{*}Key"):
+            name = Path(str(key.text)).name
+            if not name.endswith(".zip"):
+                continue
+            period = name.removeprefix(symbol + "-bookTicker-").removesuffix(".zip")
+            day = date.fromisoformat(period + "-01" if freq == "monthly" else period)
+            if day >= end or (freq == "daily" and day < start):
+                continue
+            url = source(symbol, "bookTicker", freq, period)
+            for hour, quote in extract_quotes(rows(get(url)), t0 + HOUR, stop).items():
+                if hour not in quotes or quote[0] < quotes[hour][0]:
+                    quotes[hour] = (*quote, url)
+    return quotes
+
+
+def _history(
+    symbol: str, start: date, end: date, request: Callable[[str], Path], get: Callable[[str], Path]
+) -> list:
+    t0, stop = midnight(start), midnight(end)
+    try:
+        return list(
+            funding_pages(symbol, t0, stop, lambda url: json.loads(request(url).read_bytes()))
+        )
+    except HTTPError as e:
+        if e.code != 451:
+            raise
+    data = []
+    month = start.replace(day=1)
+    while month <= end:
+        url = source(symbol, "fundingRate", "monthly", month.strftime("%Y-%m"))
+        path = get(url)
+        for raw, hours, value in rows(path):
+            if t0 + INTERVAL <= int(raw) * MS < stop + INTERVAL:
+                if int(hours) != 8:
+                    raise ValueError(f"funding interval at {raw} is {hours} hours")
+                data.append((int(raw), value))
+        month = next_month(month)
+    return data
+
+
+def _record_filters(
+    symbol: str, request: Callable[[str], Path], meta: dict, diagnostic: bool
+) -> None:
+    try:
+        info = json.loads(request(f"{API}/exchangeInfo").read_bytes())
+        meta.update(
+            rules=rules(symbol, info),
+            rules_source="exchangeInfo",
+            server_time=info.get("serverTime"),
+        )
+    except HTTPError as e:
+        if e.code != 451 or not diagnostic:
+            raise
+        meta.update(
+            rules={
+                "tick": "0.1" if symbol == "BTCUSDT" else "0.01",
+                "step": "0.001",
+                "minimum": "0.001",
+                "notional": "100" if symbol == "BTCUSDT" else "20",
+            },
+            rules_source="V1 diagnostic assumption, exchangeInfo HTTP 451",
+        )
 
 
 def collect(root: Path, target: Path, symbol: str, end: date, diagnostic: bool) -> dict:
+    """Record the source evidence for one contract, including unsuccessful attempts."""
     start = end - timedelta(days=455)
     t0, stop = midnight(start), midnight(end)
     target.mkdir(parents=True)
@@ -156,25 +243,13 @@ def collect(root: Path, target: Path, symbol: str, end: date, diagnostic: bool) 
         return record(download(root, url), url)
 
     def history(retry: bool = False) -> list:
-        try:
-            return list(
-                funding_pages(symbol, t0, stop, lambda url: json.loads(request(url).read_bytes()))
-            )
-        except HTTPError as e:
-            if e.code != 451:
-                raise
-        data = []
-        month = start.replace(day=1)
-        while month <= end:
-            url = source(symbol, "fundingRate", "monthly", month.strftime("%Y-%m"))
-            path = record(download(target / "recheck", url), url) if retry else get(url)
-            for raw, hours, value in rows(path):
-                if t0 + INTERVAL <= int(raw) * MS < stop + INTERVAL:
-                    if int(hours) != 8:
-                        raise ValueError(f"funding interval at {raw} is {hours} hours")
-                    data.append((int(raw), value))
-            month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
-        return data
+        return _history(
+            symbol,
+            start,
+            end,
+            request,
+            lambda url: record(download(target / "recheck", url), url) if retry else get(url),
+        )
 
     try:
         for kind in STREAMS:
@@ -187,68 +262,25 @@ def collect(root: Path, target: Path, symbol: str, end: date, diagnostic: bool) 
             substitutions=[t for t, r in rates.items() if r[0] is None],
             alignment="UTC 8h, raw time within first second",
         )
-        quotes = {}
-        for freq in ("monthly", "daily"):
-            prefix = f"data/futures/um/{freq}/bookTicker/{symbol}/"
-            query = urlencode(
-                {
-                    "list-type": 2,
-                    "prefix": prefix,
-                    "start-after": prefix + symbol + "-bookTicker-" + start.strftime("%Y-%m"),
-                }
-            )
-            listing = ElementTree.parse(request(f"{BUCKET}?{query}"))
-            for key in listing.findall(".//{*}Key"):
-                name = Path(str(key.text)).name
-                if not name.endswith(".zip"):
-                    continue
-                period = name.removeprefix(symbol + "-bookTicker-").removesuffix(".zip")
-                day = date.fromisoformat(period + "-01" if freq == "monthly" else period)
-                if day >= end or (freq == "daily" and day < start):
-                    continue
-                url = source(symbol, "bookTicker", freq, period)
-                for hour, quote in extract_quotes(rows(get(url)), t0 + HOUR, stop).items():
-                    if hour not in quotes or quote[0] < quotes[hour][0]:
-                        quotes[hour] = (*quote, url)
+        quotes = _book_tickers(symbol, start, end, request, get)
         meta.update(
             quotes=quotes, gaps=[ts for ts in range(t0 + HOUR, stop, HOUR) if ts not in quotes]
         )
-        try:
-            info = json.loads(request(f"{API}/exchangeInfo").read_bytes())
-            meta.update(
-                rules=rules(symbol, info),
-                rules_source="exchangeInfo",
-                server_time=info.get("serverTime"),
-            )
-        except HTTPError as e:
-            if e.code != 451 or not diagnostic:
-                raise
-            meta.update(
-                rules={
-                    "tick": "0.1" if symbol == "BTCUSDT" else "0.01",
-                    "step": "0.001",
-                    "minimum": "0.001",
-                    "notional": "100" if symbol == "BTCUSDT" else "20",
-                },
-                rules_source="V1 diagnostic assumption, exchangeInfo HTTP 451",
-            )
+        _record_filters(symbol, request, meta, diagnostic)
         meta.update(
             rules_scope="fixed for entire window", funding_count=len(rates), quote_count=len(quotes)
         )
-        return meta
     except Exception as e:
         meta.update(error=str(e))
         raise
+    else:
+        return meta
     finally:
         save(target / "collection.json", meta)
 
 
 def acquire(data: Path, requested: str | None, symbols: list[str], diagnostic: bool) -> Path:
-    from uuid import uuid4
-
-    from .catalog import build
-    from .catalog import snapshot
-
+    """Publish validated contracts independently under a shared cutoff."""
     cache = data / "cache"
     end = cutoff(cache, requested)
     folder = data / (end - timedelta(days=1)).isoformat()
@@ -257,9 +289,11 @@ def acquire(data: Path, requested: str | None, symbols: list[str], diagnostic: b
         if target.exists():
             meta = snapshot(target, symbol, True)
             for record in meta["sources"]:
-                if record["url"].endswith(".zip"):
-                    if digest(download(cache, record["url"])) != record["sha256"]:
-                        raise ValueError(f"{symbol} changed archive {record['url']}")
+                if (
+                    record["url"].endswith(".zip")
+                    and digest(download(cache, record["url"])) != record["sha256"]
+                ):
+                    raise ValueError(f"{symbol} changed archive {record['url']}")
             continue
         attempt = folder / f"{symbol}-{uuid4().hex}"
         try:

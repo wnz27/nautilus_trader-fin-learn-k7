@@ -42,6 +42,9 @@ from .execution import Vault
 from .market import DAY
 from .market import HOUR
 from .market import MINUTE
+from .risk import LATENCY_NS
+from .risk import LEVERAGE
+from .risk import MAKER
 from .risk import Rules
 from .risk import align
 from .signals import Settings
@@ -51,6 +54,8 @@ from .signals import calibrate
 
 @dataclass
 class Tape:
+    """Chronologically ordered native market streams shared by independent trials."""
+
     item: CryptoPerpetual
     rules: Rules
     bars: dict[int, list[Bar]]
@@ -59,6 +64,7 @@ class Tape:
     quotes: dict
 
     def extend(self, path: Path, start: int, end: int) -> None:
+        """Append a complete interval without duplicating the left boundary."""
         catalog = ParquetDataCatalog(str(path / "catalog"))
         for period in PERIODS:
             values = catalog.query_bars(
@@ -79,7 +85,8 @@ class Tape:
 
 
 def load_development(path: Path, meta: dict) -> Tape:
-    rules = Rules(**{k: Decimal(v) for k, v in meta["rules"].items()})
+    """Read only the warmup and development candles for calibration."""
+    rules = Rules.from_manifest(meta["rules"])
     (item,) = ParquetDataCatalog(str(path / "catalog")).instruments()
     if str(item.id) != meta["symbol"] + "-PERP.BINANCE":
         raise ValueError(f"wrong instrument {item.id}")
@@ -96,6 +103,8 @@ def load_development(path: Path, meta: dict) -> Tape:
 
 
 def calibration(tape: Tape, start: int) -> tuple[Settings, int, int]:
+    """Count deduplicated confirmations without using trades or account balances."""
+
     def count(params: Settings) -> int:
         state = Signals(tape.rules.tick, params)
         first = start + 90 * DAY
@@ -123,35 +132,57 @@ def calibration(tape: Tape, start: int) -> tuple[Settings, int, int]:
 
 
 class Impact(FillModel):
-    """Apply adverse execution prices to taker exits in the stress run."""
+    """Preserve bar stop pricing on reordered ticks and apply adverse taker impact."""
 
-    def __init__(self, rate: Decimal) -> None:
-        self.rate = rate
+    def __init__(self, strategy: Short) -> None:
+        """Bind stop pricing to the replay clock and the frozen impact assumption."""
+        self.strategy = strategy
+        self.rate = strategy.params.impact
+        self.reordered = -1
 
     def get_orderbook_for_fill_simulation(
         self, _instrument: Any, _order: Any, _best_bid: Price | None, _best_ask: Price | None
     ) -> OrderBook | None:
+        """Preserve opening gaps and charge impact against the unadjusted fill price."""
         if not isinstance(_order, (MarketOrder, StopMarketOrder)):
             return None
         buy = _order.side == OrderSide.BUY
         touch = _best_ask if buy else _best_bid
         if touch is None:
             return None
+        now = self.strategy.clock.timestamp_ns()
+        if not self.rate and self.reordered != now:
+            return None
+        base = touch.as_decimal()
+        quantity = _order.leaves_qty
+        if isinstance(_order, StopMarketOrder):
+            bars = self.strategy.trial.tape.bars[MINUTE]
+            bar = bars[bisect_right(bars, now, key=attrgetter("ts_init")) - 1]
+            if now == bar.ts_init:
+                trigger = _order.trigger_price.as_decimal()
+                opening = bar.open.as_decimal()
+                # Only an opening gap trades at the book instead of the trigger.
+                if (buy and opening < trigger) or (not buy and opening > trigger):
+                    base = trigger
+                for tick in bar.to_trade_ticks(_instrument.size_increment):
+                    if tick.price == touch:
+                        quantity = min(quantity, tick.size)
+                        break
         px = align(
-            touch.as_decimal() * (1 + self.rate if buy else 1 - self.rate),
+            base * (1 + self.rate if buy else 1 - self.rate),
             _instrument.price_increment.as_decimal(),
             buy,
         )
         book = OrderBook(_instrument.id, BookType.L2_MBP)
         side = OrderSide.SELL if buy else OrderSide.BUY
-        level = BookOrder(
-            side, Price.from_decimal_dp(px, _instrument.price_precision), _order.quantity, 1
-        )
+        level = BookOrder(side, Price.from_decimal_dp(px, _instrument.price_precision), quantity, 1)
         book.add(level, flags=0, sequence=0, ts_event=_order.ts_init)
         return book
 
 
 class Trial(NamedTuple):
+    """Fixed inputs for a single strategy and treasury."""
+
     tape: Tape
     settings: Settings
     vault: Vault
@@ -161,13 +192,17 @@ class Trial(NamedTuple):
 
 
 class Result(NamedTuple):
+    """Ordered events and wealth history captured before engine disposal."""
+
     events: list[dict]
     points: list[Point]
     terminal: dict
 
 
 def compare_prefix(expected: Result, actual: Result) -> None:
-    for i, (a, b) in enumerate(zip(expected.events, actual.events)):
+    """Compare all business fields, ignoring generated liquidation order identifiers."""
+    for i, pair in enumerate(zip(expected.events, actual.events, strict=False)):
+        a, b = pair
         if a.get("role") == "liquidation" and b.get("role") == "liquidation":
             a, b = ({k: v for k, v in row.items() if k != "order"} for row in (a, b))
         if a != b:
@@ -181,6 +216,7 @@ def compare_prefix(expected: Result, actual: Result) -> None:
 
 
 def result(strategy: Short) -> Result:
+    """Snapshot open risk and cash before shutdown can cancel orders."""
     if strategy.error:
         raise RuntimeError(strategy.error)
     terminal = {
@@ -192,6 +228,74 @@ def result(strategy: Short) -> Result:
         "halted": strategy.vault.halted,
     }
     return Result(strategy.events.copy(), strategy.points.copy(), terminal)
+
+
+_timestamp = attrgetter("ts_init")
+
+
+@dataclass
+class _Playback:
+    engine: BacktestEngine
+    tape: Tape
+    strategy: Short
+    impact: Impact
+    stop_first: bool
+    cursor: int = -1
+
+    def batch(self, last: int, ticks: list | None = None) -> None:
+        """Feed all streams through one inclusive boundary in registration order."""
+        tape, settings = self.tape, self.strategy.params
+        item = tape.item
+        if last <= self.cursor:
+            return
+        for stream in (tape.rates, *[tape.bars[p] for p in PERIODS], tape.marks):
+            left = bisect_right(stream, self.cursor, key=_timestamp)
+            right = bisect_right(stream, last, key=_timestamp)
+            data: list[Any] = stream[left:right]
+            if not data:
+                continue
+            if stream is tape.rates and settings.fixed_rate is not None:
+                data = [
+                    FundingRateUpdate(
+                        item.id, settings.fixed_rate, f.ts_init, f.ts_init, interval=480
+                    )
+                    for f in data
+                ]
+            if stream is tape.bars[MINUTE] and ticks is not None:
+                data = ticks
+            self.engine.add_data(data)
+        self.engine.run(streaming=True)
+        self.engine.clear_data()
+        self.cursor = last
+
+    def section(self, last: int) -> None:
+        """Advance to a checkpoint, isolating only active, ambiguous dual touches."""
+        strategy = self.strategy
+        bars = self.tape.bars[MINUTE]
+        left = bisect_right(bars, self.cursor, key=_timestamp)
+        right = bisect_right(bars, last, key=_timestamp)
+        for i in range(left, right):
+            b = bars[i]
+            if b.ts_init <= strategy.trial.warmup or (b.high.raw - b.low.raw) * 40 < b.low.raw:
+                continue
+            if i > left:
+                self.batch(bars[i - 1].ts_init)
+            if not strategy.net or not strategy.limits or strategy.effective > b.ts_init:
+                continue
+            low, high = sorted(strategy.limits)
+            if not (b.low.as_decimal() <= low < b.open.as_decimal() < high <= b.high.as_decimal()):
+                continue
+            strategy.record(b.ts_init, "dual", low=low, high=high, open=b.open.as_decimal())
+            high_first = b.high.raw - b.open.raw < b.open.raw - b.low.raw
+            if self.stop_first and high_first == (strategy.net > 0):
+                ticks = b.to_trade_ticks(self.tape.item.size_increment)
+                if len(ticks) != 4:
+                    raise ValueError(f"ambiguous bar has insufficient volume at {b.ts_init}")
+                if strategy.net > 0:
+                    ticks[1], ticks[2] = ticks[2], ticks[1]
+                self.impact.reordered = b.ts_init
+                self.batch(b.ts_init, ticks)
+        self.batch(last)
 
 
 def replay(
@@ -206,22 +310,24 @@ def replay(
     prefix: Result | None = None,
     before_oos: Callable[[], None] | None = None,
 ) -> Result:
+    """Build a fresh venue, verify the prefix and sample before engine shutdown."""
     engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
     vault = Vault(capital, settings.parts)
     strategy = Short(Trial(tape, settings, vault, warmup, stop, diagnostic))
     item = tape.item
+    impact = Impact(strategy)
     engine.add_venue(
         venue=item.venue,
         oms_type=OmsType.NETTING,
         account_type=AccountType.MARGIN,
         starting_balances=[Money.from_decimal_exact(vault.unit, USDT)],
         base_currency=USDT,
-        default_leverage=Decimal(15),
+        default_leverage=Decimal(LEVERAGE),
         margin_model=StandardMarginModel(),
         liquidation_enabled=True,
-        latency_model=StaticLatencyModel(base_latency_nanos=200_000_000),
-        fee_model=MakerTakerFeeModel(Decimal(".00014"), settings.taker),
-        fill_model=Impact(settings.impact) if settings.impact else None,
+        latency_model=StaticLatencyModel(base_latency_nanos=LATENCY_NS),
+        fee_model=MakerTakerFeeModel(MAKER, settings.taker),
+        fill_model=impact if settings.impact or stop_first else None,
         modules=[vault],
         bar_adaptive_high_low_ordering=True,
         liquidity_consumption=True,
@@ -231,67 +337,15 @@ def replay(
     end = until or stop
     checkpoint = warmup + 60 * DAY
     split = warmup + 245 * DAY
-    cursor = -1
-    times = attrgetter("ts_init")
-
-    def batch(last: int, ticks: list | None = None) -> None:
-        nonlocal cursor
-        if last <= cursor:
-            return
-        for stream in (tape.rates, *[tape.bars[p] for p in PERIODS], tape.marks):
-            left = bisect_right(stream, cursor, key=times)
-            right = bisect_right(stream, last, key=times)
-            data: list[Any] = stream[left:right]
-            if not data:
-                continue
-            if stream is tape.rates and settings.fixed_rate is not None:
-                data = [
-                    FundingRateUpdate(
-                        item.id, settings.fixed_rate, f.ts_init, f.ts_init, interval=480
-                    )
-                    for f in data
-                ]
-            if stream is tape.bars[MINUTE] and ticks is not None:
-                data = ticks
-            engine.add_data(data)
-        engine.run(streaming=True)
-        engine.clear_data()
-        cursor = last
-
-    def section(last: int) -> None:
-        bars = tape.bars[MINUTE]
-        left = bisect_right(bars, cursor, key=times)
-        right = bisect_right(bars, last, key=times)
-        for i in range(left, right):
-            b = bars[i]
-            if b.ts_init <= warmup or (b.high.raw - b.low.raw) * 40 < b.low.raw:
-                continue
-            if i > left:
-                batch(bars[i - 1].ts_init)
-            if not strategy.net or not strategy.limits or strategy.effective > b.ts_init:
-                continue
-            low, high = sorted(strategy.limits)
-            if not (b.low.as_decimal() <= low < b.open.as_decimal() < high <= b.high.as_decimal()):
-                continue
-            strategy.record(b.ts_init, "dual", low=low, high=high, open=b.open.as_decimal())
-            high_first = b.high.raw - b.open.raw < b.open.raw - b.low.raw
-            if stop_first and high_first == (strategy.net > 0):
-                ticks = b.to_trade_ticks(item.size_increment)
-                if len(ticks) != 4:
-                    raise ValueError(f"ambiguous bar has insufficient volume at {b.ts_init}")
-                if strategy.net > 0:
-                    ticks[1], ticks[2] = ticks[2], ticks[1]
-                batch(b.ts_init, ticks)
-        batch(last)
-
+    playback = _Playback(engine, tape, strategy, impact, stop_first)
     try:
         if prefix is not None:
-            section(checkpoint)
+            playback.section(checkpoint)
             compare_prefix(prefix, result(strategy))
         if before_oos is not None:
-            section(split)
+            playback.section(split)
             before_oos()
-        section(end)
+        playback.section(end)
         account = engine.cache.account_for_venue(item.venue)
         if (
             account is None

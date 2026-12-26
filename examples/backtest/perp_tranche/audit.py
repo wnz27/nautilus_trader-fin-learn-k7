@@ -11,7 +11,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .download import save
+from .archive import save
+from .execution import Point
+from .market import DAY
+from .market import MINUTE
 
 
 if TYPE_CHECKING:
@@ -19,16 +22,47 @@ if TYPE_CHECKING:
 
 
 def ratio(n: int, d: int) -> Decimal | None:
+    """Return no sample when the denominator is zero."""
     return Decimal(n) / d if d else None
 
 
 def month(ts: int) -> str:
+    """Attribute a minute ending at midnight to the preceding UTC minute."""
     return datetime.fromtimestamp((ts - 1) // 1_000_000_000, UTC).strftime("%Y-%m")
+
+
+def _closed_trades(events: list[dict], start: int, end: int) -> list[dict]:
+    net = defaultdict(lambda: Decimal(0))
+    trades = []
+    for event in events:
+        ts = event["ts"]
+        if ts > end:
+            continue
+        if event["kind"] == "funding":
+            net[event["group"]] += event["amount"]
+        elif event["kind"] == "fill":
+            key = event["group"]
+            net[key] += event["gross"] - event["fee"]
+            if not event["net"]:
+                pnl = net.pop(key)
+                if ts > start:
+                    trades.append(
+                        {
+                            "group": key,
+                            "first": event["first"],
+                            "close": ts,
+                            "duration_ns": ts - event["first"],
+                            "net": pnl,
+                        }
+                    )
+
+    return trades
 
 
 def summary(
     events: list[dict], points: list, start: int, end: int, initial: Decimal, floating: Decimal
 ) -> dict:
+    """Attribute cash flows and drawdown over a left-open, right-closed interval."""
     peak = wealth = initial
     unrealized = floating
     drawdown = Decimal(0)
@@ -56,30 +90,7 @@ def summary(
     taker = sum((e["fee"] for e in fills if e["liquidity"] == "TAKER"), Decimal(0))
     gross = sum((e["gross"] for e in fills), Decimal(0))
     funding = sum((e["amount"] for e in period if e["kind"] == "funding"), Decimal(0))
-    net = defaultdict(lambda: Decimal(0))
-    trades = []
-    for event in events:
-        ts = event["ts"]
-        if ts > end:
-            continue
-        if event["kind"] == "funding":
-            net[event["group"]] += event["amount"]
-        elif event["kind"] == "fill":
-            key = event["group"]
-            net[key] += event["gross"] - event["fee"]
-            if not event["net"]:
-                pnl = net.pop(key)
-                if ts > start:
-                    trades.append(
-                        {
-                            "group": key,
-                            "first": event["first"],
-                            "close": ts,
-                            "duration_ns": ts - event["first"],
-                            "net": pnl,
-                        }
-                    )
-
+    trades = _closed_trades(events, start, end)
     rates = {}
     filled = {e["order"] for e in events if e["kind"] == "fill" and e["ts"] <= end}
     for i in range(1, 4):
@@ -125,10 +136,7 @@ def summary(
 
 
 def persist(path: Path, run: "Result", capital: Decimal, warmup: int, end: int) -> dict:
-    from .execution import Point
-    from .market import DAY
-    from .market import MINUTE
-
+    """Write the business trace and require an exactly balanced minute ledger."""
     path.mkdir()
     with (path / "events.jsonl").open("w", encoding="utf-8") as file:
         for index, event in enumerate(run.events):

@@ -9,6 +9,8 @@ from .market import Candle
 
 @dataclass(frozen=True)
 class Settings:
+    """Signal, sizing and cost parameters fixed for one path."""
+
     volume: Decimal = Decimal(2)
     body: Decimal = Decimal(".60")
     wick_filter: bool = True
@@ -21,6 +23,7 @@ class Settings:
 
 
 def shape(anchor: Candle, window: list[Candle], side: int) -> str:
+    """Check hard invalidation before testing the first eligible confirmation."""
     bar = window[-1]
     body = abs(anchor.close - anchor.open)
     if (side == 1 and bar.low < anchor.close - body * Decimal(".382")) or (
@@ -44,7 +47,10 @@ def shape(anchor: Candle, window: list[Candle], side: int) -> str:
 
 
 class Signals:
+    """Maintain closed-bar indicators and unconfirmed pulse anchors."""
+
     def __init__(self, tick: Decimal, settings: Settings) -> None:
+        """Initialize bounded indicator histories for a single contract."""
         self.tick = tick
         self.settings = settings
         self.days: deque[Candle] = deque(maxlen=20)
@@ -59,6 +65,7 @@ class Signals:
         self.pending: list[tuple[Candle, list[Candle], int]] = []
 
     def four_hour(self, b: Candle) -> None:
+        """Evaluate the wick veto before adding this candle to its volume baseline."""
         body = max(abs(b.close - b.open), self.tick)
         self.veto.append(
             {
@@ -71,6 +78,7 @@ class Signals:
         self.volumes.append(b.volume)
 
     def daily(self, b: Candle) -> None:
+        """Update the directional filter using the previous EMA and three prior lows."""
         if self.ema is not None:
             last = self.ema
             self.ema = last + (b.close - last) * 2 / 21
@@ -87,6 +95,7 @@ class Signals:
             self.ema = sum((day.close for day in self.days), Decimal(0)) / 20
 
     def hour(self, b: Candle, active: bool = True) -> list[dict]:
+        """Resolve earlier anchors before adding a pulse from the current candle."""
         previous = self.hours[-1].close if self.hours else b.open
         tr = max(b.high, previous) - min(b.low, previous)
         baseline = self.atr
@@ -147,4 +156,5 @@ class Signals:
 
 
 def calibrate(count: int) -> Settings:
+    """Relax the two pulse thresholds at most once below thirty signals."""
     return Settings(volume=Decimal("1.6"), body=Decimal(".50")) if count < 30 else Settings()

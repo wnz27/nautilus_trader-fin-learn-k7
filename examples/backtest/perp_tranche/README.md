@@ -1,7 +1,7 @@
 # BTC 与 ETH 永续合约短线分份动量回测
 
 从仓库根目录运行。使用同一检出的 NautilusTrader v2 和 `python/.venv`，
-按 [开发说明](../../../CONTRIBUTING.md) 构建 Python 扩展并安装 `visualization` 依赖。
+按 [开发说明](../../../CONTRIBUTING.md) 构建 Python 扩展。B 使用 `test` 依赖组，C 使用 `visualization` 扩展。
 下列命令沿用[本地研究目录](../../../docs/zk_dev/deploy/README.md)，可替换为挂载路径。
 只有 A 访问公开市场数据。无需交易密钥。
 
@@ -81,7 +81,7 @@ C 还需显式传入同版 B 的结果。以下命令中替换验证目录名。
 
 ```bash
 "$PY" -m "$MODULE" report "$RUNS/run-<id>"
-"$PY" -m unittest discover -s examples/backtest/perp_tranche -t .
+"$PY" -m pytest -q python/tests/integration/perp_tranche
 ```
 
 重建只读取已保存的运行明细和小时行情，不运行策略。报告内嵌 Plotly，可断网打开。

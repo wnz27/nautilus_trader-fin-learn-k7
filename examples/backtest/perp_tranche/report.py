@@ -6,12 +6,17 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
+from plotly.offline import get_plotlyjs
+
+from .archive import digest
 from .market import HOUR
 
 
 def curve(path: Path, split: int, capital: int) -> list:
+    """Take hourly chart points after updating the high water mark on every minute."""
     peak = Decimal(capital)
     data = []
+    point = None
     with gzip.open(path / "wealth.csv.gz", "rt", encoding="utf-8") as file:
         for row in csv.DictReader(file):
             ts = int(row["ts"])
@@ -29,17 +34,21 @@ def curve(path: Path, split: int, capital: int) -> list:
                 data.append(point)
             if ts == split:
                 peak = wealth
+        if point is None:
+            raise ValueError(f"missing equity history in {path}")
         if not data or data[-1] != point:
             data.append(point)
     return data
 
 
 def report(folder: Path) -> Path:
-    from plotly.offline import get_plotlyjs
-
+    """Embed the price history, path summaries and execution evidence into one HTML file."""
     run = json.loads((folder / "run.json").read_bytes())
     if run["status"] not in ("passed", "diagnostic"):
         raise ValueError("incomplete run")
+    if digest(folder / "freeze.json") != run["freeze"]:
+        raise ValueError("changed freeze.json")
+    run["paths"].sort(key=lambda p: p["path"] not in ("adaptive", "stop_first"))
     frozen = json.loads((folder / "freeze.json").read_bytes())
     bars = {s: json.loads((folder / f"{s}.json").read_bytes()) for s in frozen["symbols"]}
     for item in run["paths"]:

@@ -15,6 +15,8 @@ INTERVAL = 8 * HOUR
 
 
 class Candle(NamedTuple):
+    """Completed OHLCV period keyed by its first visible time in nanoseconds."""
+
     ts: int
     open: Decimal
     high: Decimal
@@ -24,6 +26,7 @@ class Candle(NamedTuple):
 
 
 def minutes(data: Iterable[list[str]], start: int, end: int) -> Iterator[Candle]:
+    """Reject gaps, timestamp errors and impossible OHLCV values before aggregation."""
     expected = start
     for row in data:
         ts = int(row[0]) * MS
@@ -41,6 +44,7 @@ def minutes(data: Iterable[list[str]], start: int, end: int) -> Iterator[Candle]
 
 
 def aggregate(bars: Iterable[Candle], period: int) -> Iterator[Candle]:
+    """Reduce complete minute windows aligned to UTC boundaries."""
     group = []
     for bar in bars:
         group.append(bar)
@@ -66,6 +70,7 @@ def funding(
     end: int,
     retry: Callable[[], Iterable[tuple[int, str]]],
 ) -> tuple[dict[int, tuple[int | None, str]], int]:
+    """Align raw timestamps and retry isolated missing settlements before substitution."""
     rates: dict[int, tuple[int | None, str]] = {}
     duplicates = 0
     for attempt in range(2):
@@ -86,7 +91,7 @@ def funding(
         if not missing:
             break
     for ts in sorted(missing):
-        if ts + INTERVAL in missing:
-            raise ValueError(f"consecutive funding gaps from {ts}")
+        if ts + INTERVAL in missing or ts + 2 * INTERVAL in missing:
+            raise ValueError(f"unconfirmed funding cadence from {ts}")
         rates[ts] = (None, "0.0001")
     return dict(sorted(rates.items())), duplicates

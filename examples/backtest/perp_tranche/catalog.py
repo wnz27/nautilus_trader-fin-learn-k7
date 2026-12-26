@@ -1,6 +1,7 @@
 """Build and verify an immutable, per-contract Parquet snapshot."""
 
 import json
+from collections.abc import Iterator
 from decimal import Decimal
 from functools import lru_cache
 from itertools import batched
@@ -19,16 +20,18 @@ from nautilus_trader.model import Quantity
 from nautilus_trader.model import Symbol
 from nautilus_trader.persistence import ParquetDataCatalog
 
+from .archive import STREAMS
 from .archive import digest
 from .archive import rows
-from .download import STREAMS
-from .download import save
+from .archive import save
 from .market import DAY
 from .market import HOUR
 from .market import MINUTE
 from .market import Candle
 from .market import aggregate
 from .market import minutes
+from .risk import LEVERAGE
+from .risk import MAINTENANCE
 from .risk import Rules
 
 
@@ -37,6 +40,7 @@ PERIODS = {DAY: "1-DAY", 4 * HOUR: "4-HOUR", HOUR: "1-HOUR", MINUTE: "1-MINUTE"}
 
 
 def contract(symbol: str, rules: Rules) -> CryptoPerpetual:
+    """Build the linear USDT instrument from the frozen exchange filters."""
     tick, step = (
         Price.from_decimal(rules.tick.normalize()),
         Quantity.from_decimal(rules.step.normalize()),
@@ -59,18 +63,20 @@ def contract(symbol: str, rules: Rules) -> CryptoPerpetual:
         min_price=Price.from_decimal(rules.min_price) if rules.min_price else None,
         max_price=Price.from_decimal(rules.max_price) if rules.max_price else None,
         min_notional=Money.from_decimal_exact(rules.notional, USDT),
-        margin_init=Decimal(1) / 15,
-        margin_maint=Decimal(".005"),
+        margin_init=Decimal(1) / LEVERAGE,
+        margin_maint=MAINTENANCE,
     )
 
 
 @lru_cache
 def bar_type(instrument_id: InstrumentId, period: int, mark: bool = False) -> BarType:
+    """Return the external trade or mark series identity."""
     price_type = "MARK" if mark else "LAST"
     return BarType.from_str(f"{instrument_id}-{PERIODS[period]}-{price_type}-EXTERNAL")
 
 
 def native_bar(item: CryptoPerpetual, b: Candle, period: int, mark: bool = False) -> Bar:
+    """Set the opening timestamp and delay visibility until the full period closes."""
     precision = 8 if mark else item.price_precision
     return Bar(
         bar_type(item.id, period, mark),
@@ -85,6 +91,7 @@ def native_bar(item: CryptoPerpetual, b: Candle, period: int, mark: bool = False
 
 
 def candle(b: Bar) -> Candle:
+    """Restore the exact visible candle from the native catalog representation."""
     return Candle(
         b.ts_init,
         b.open.as_decimal(),
@@ -96,11 +103,25 @@ def candle(b: Bar) -> Candle:
 
 
 def checksums(path: Path) -> dict[str, str]:
+    """Index every Parquet object by its portable relative path."""
     return {p.relative_to(path).as_posix(): digest(p) for p in sorted(path.rglob("*.parquet"))}
 
 
+def _source_rows(cache: Path, meta: dict, kind: str) -> Iterator[list[str]]:
+    files = []
+    for record in meta["sources"]:
+        name = Path(urlparse(record["url"]).path)
+        if kind in name.parts:
+            path = cache / kind / name.name
+            if digest(path) != record["sha256"]:
+                raise ValueError(f"changed input {path}")
+            files.append(path)
+    return (row for path in files for row in rows(path))
+
+
 def build(cache: Path, target: Path, meta: dict) -> None:
-    item = contract(meta["symbol"], Rules(**{k: Decimal(v) for k, v in meta["rules"].items()}))
+    """Require each instrument, settlement and candle to survive a catalog round trip."""
+    item = contract(meta["symbol"], Rules.from_manifest(meta["rules"]))
     folder = target / "catalog"
     folder.mkdir()
     catalog = ParquetDataCatalog(str(folder))
@@ -117,16 +138,8 @@ def build(cache: Path, target: Path, meta: dict) -> None:
         raise ValueError("funding round trip failed")
     counts: dict[str, int] = {}
     for kind in STREAMS:
-        files = []
-        for record in meta["sources"]:
-            name = Path(urlparse(record["url"]).path)
-            if kind in name.parts:
-                path = cache / kind / name.name
-                if digest(path) != record["sha256"]:
-                    raise ValueError(f"changed input {path}")
-                files.append(path)
-        data = (row for path in files for row in rows(path))
-        for chunk in batched(minutes(data, meta["start"], meta["end"]), 30 * 1440):
+        data = _source_rows(cache, meta, kind)
+        for chunk in batched(minutes(data, meta["start"], meta["end"]), 30 * 1440, strict=False):
             for period in [MINUTE] if kind == "markPriceKlines" else PERIODS:
                 source = chunk if period == MINUTE else tuple(aggregate(chunk, period))
                 bars = [native_bar(item, b, period, kind == "markPriceKlines") for b in source]
@@ -145,13 +158,31 @@ def build(cache: Path, target: Path, meta: dict) -> None:
     (target / "manifest.sha256").write_text(digest(target / "manifest.json"), encoding="ascii")
 
 
+def _check_quotes(meta: dict) -> None:
+    quotes = meta["quotes"]
+    hours = range(meta["start"] + HOUR, meta["end"], HOUR)
+    if meta["gaps"] != [ts for ts in hours if str(ts) not in quotes]:
+        raise ValueError(f"{meta['symbol']} inconsistent BBO gaps")
+    for hour, (visible, bid, ask, source) in quotes.items():
+        ts = int(hour)
+        if (
+            ts not in hours
+            or not ts < visible < ts + HOUR
+            or not Decimal(ask) > Decimal(bid) > 0
+            or not source
+        ):
+            raise ValueError(f"{meta['symbol']} invalid BBO at {hour}")
+
+
 def snapshot(target: Path, symbol: str, diagnostic: bool) -> dict:
+    """Check the declared window, publication status and on-disk content."""
     path = target / "manifest.json"
     if digest(path) != (target / "manifest.sha256").read_text(encoding="ascii"):
         raise ValueError(f"{symbol} manifest checksum mismatch")
     meta = json.loads(path.read_bytes())
     if meta["symbol"] != symbol or meta["start"] % DAY or meta["end"] - meta["start"] != 455 * DAY:
         raise ValueError(f"{symbol} snapshot window or symbol mismatch")
+    _check_quotes(meta)
     if meta["status"] not in {"verified", "diagnostic"} or (
         not diagnostic
         and (

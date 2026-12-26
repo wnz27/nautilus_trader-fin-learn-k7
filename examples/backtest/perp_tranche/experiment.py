@@ -4,32 +4,55 @@ import json
 import multiprocessing
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import as_completed
 from dataclasses import asdict
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier
+from threading import BrokenBarrierError
+from typing import NamedTuple
 
 from .archive import digest
+from .archive import save
 from .audit import persist
 from .catalog import candle
 from .catalog import snapshot
 from .download import SYMBOLS
-from .download import save
 from .market import DAY
 from .market import HOUR
 from .replay import Tape
 from .replay import calibration
 from .replay import load_development
 from .replay import replay
+from .risk import BUFFER
+from .risk import CAP
+from .risk import LATENCY_NS
+from .risk import LEVERAGE
+from .risk import MAINTENANCE
+from .risk import MAKER
+from .risk import STOP
 from .signals import Settings
 
 
+class Plan(NamedTuple):
+    """One independently funded run with frozen settings."""
+
+    symbol: str
+    capital: int
+    path: str
+    settings: Settings
+
+
 def register(folder: Path, start: int, identifier: str) -> None:
+    """Reserve this window exactly once in the experiment registry."""
     with (folder / f"oos-{start}.lock").open("x", encoding="utf-8") as file:
         file.write(identifier)
 
 
 def controls(base: Settings) -> dict[str, Settings]:
+    """Change one baseline assumption per development comparison."""
     return {
         "parts10": replace(base, parts=10),
         "take025": replace(base, take=Decimal(".025")),
@@ -43,12 +66,13 @@ def controls(base: Settings) -> dict[str, Settings]:
 
 def execute(
     target: Path,
-    plan: tuple[str, int, str, Settings],
+    plan: Plan,
     start: int,
     tape: Tape,
     diagnostic: bool,
     unlock: Callable[[], None] | None = None,
 ) -> dict:
+    """Compare the independent prefix before persisting a single path."""
     symbol, capital, name, settings = plan
     phase = f"{symbol}-{capital}-{name}"
     print(phase, flush=True)
@@ -68,6 +92,17 @@ def execute(
         prefix = replay(**options, until=start + 150 * DAY)
     data = replay(**options, prefix=prefix, before_oos=unlock)
     persist(target / phase, data, Decimal(capital), warmup, stop)
+    if prefix:
+        save(
+            target / phase / "prefix.json",
+            {
+                "checkpoint": start + 150 * DAY,
+                "events": len(prefix.events),
+                "minutes": len(prefix.points),
+                "terminal": prefix.terminal,
+                "matched": True,
+            },
+        )
     return {
         "id": phase,
         "symbol": symbol,
@@ -77,12 +112,102 @@ def execute(
     }
 
 
-def development_path(
-    folder: Path, target: Path, plan: tuple[str, int, str, Settings], diagnostic: bool
-) -> dict:
-    path = folder / plan[0]
-    meta = snapshot(path, plan[0], diagnostic)
+def development_path(folder: Path, target: Path, plan: Plan, diagnostic: bool) -> dict:
+    """Load the frozen development data in a fresh worker."""
+    path = folder / plan.symbol
+    meta = snapshot(path, plan.symbol, diagnostic)
     return execute(target, plan, meta["start"], load_development(path, meta), diagnostic)
+
+
+def preflight(folder: Path, validation: Path | None, manifest: dict) -> dict:
+    """Check strategy evidence, experiment coverage and the common data window."""
+    config = manifest["config"]
+    diagnostic = manifest["diagnostic"]
+    required: dict = {
+        "symbols": list(SYMBOLS),
+        "capitals": [50000, 2000, 1000],
+        "controls": True,
+    }
+    if (
+        (not diagnostic and config != required)
+        or set(config) != set(required)
+        or not isinstance(config["controls"], bool)
+    ):
+        raise ValueError("invalid experiment configuration")
+    for key in ("symbols", "capitals"):
+        if (
+            not config[key]
+            or not set(config[key]).issubset(required[key])
+            or len(config[key]) != len(set(config[key]))
+        ):
+            raise ValueError(f"invalid {key}")
+    if not diagnostic:
+        if validation is None:
+            raise ValueError("formal replay requires validation.json")
+        evidence = json.loads(validation.read_bytes())
+        if (
+            evidence["status"] != "passed"
+            or not evidence["cases"]
+            or not all(c["passed"] for c in evidence["cases"])
+            or any(evidence[k] != manifest[k] for k in ("engine", "sources", "lock"))
+        ):
+            raise ValueError("strategy validation missing or outdated")
+        manifest["validation"] = digest(validation)
+    inputs = {s: snapshot(folder / s, s, diagnostic) for s in config["symbols"]}
+    starts = {m["start"] for m in inputs.values()}
+    if len(starts) != 1:
+        raise ValueError("mismatched snapshot windows")
+    return inputs
+
+
+def formal_paths(
+    target: Path, plans: list[Plan], start: int, tapes: dict[str, Tape], unlock: Callable[[], None]
+) -> list[dict]:
+    """Hold all engines at T335 until every T150 comparison has passed."""
+    gate = Barrier(len(plans), action=unlock)
+
+    def wait_at_split() -> None:
+        gate.wait()
+
+    # Build and dispose each native engine in its own thread. The last arrival
+    # extends the shared tapes while no engine is reading them.
+    paths = {}
+    with ThreadPoolExecutor(max_workers=len(plans)) as pool:
+        jobs = {
+            pool.submit(
+                execute, target, plan, start, tapes[plan.symbol], False, wait_at_split
+            ): plan
+            for plan in plans
+        }
+        try:
+            for job in as_completed(jobs):
+                try:
+                    paths[jobs[job]] = job.result()
+                except BrokenBarrierError:
+                    continue
+        finally:
+            gate.abort()
+    return [paths[p] for p in plans]
+
+
+def _development(
+    folder: Path, target: Path, plans: list[Plan], diagnostic: bool, manifest: dict
+) -> list[Plan]:
+    formal = []
+    # Spawn independent interpreters so native trader state never crosses paths
+    with ProcessPoolExecutor(
+        max_workers=4, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        jobs = []
+        for plan in plans:
+            if not diagnostic and plan.path in ("adaptive", "stop_first"):
+                formal.append(plan)
+            else:
+                jobs.append(pool.submit(development_path, folder, target, plan, diagnostic))
+        for job in jobs:
+            manifest["paths"].append(job.result())
+            save(target / "run.json", manifest)
+    return formal
 
 
 def run(
@@ -93,9 +218,10 @@ def run(
     config: dict,
     version: dict,
 ) -> None:
-    import plotly
+    """Freeze the plan and publish status, evidence and an offline report."""
+    import plotly  # noqa: PLC0415 - required before starting C
 
-    from .report import report
+    from .report import report  # noqa: PLC0415 - visualization is optional for A and B
 
     target.mkdir(parents=True)
     manifest: dict = dict(
@@ -111,41 +237,8 @@ def run(
     )
     phase = "preflight"
     try:
-        required: dict = {
-            "symbols": list(SYMBOLS),
-            "capitals": [50000, 2000, 1000],
-            "controls": True,
-        }
-        if (
-            (not diagnostic and config != required)
-            or set(config) != set(required)
-            or not isinstance(config["controls"], bool)
-        ):
-            raise ValueError("invalid experiment configuration")
-        for key in ("symbols", "capitals"):
-            if (
-                not config[key]
-                or not set(config[key]).issubset(required[key])
-                or len(config[key]) != len(set(config[key]))
-            ):
-                raise ValueError(f"invalid {key}")
-        if not diagnostic:
-            if validation is None:
-                raise ValueError("formal replay requires validation.json")
-            evidence = json.loads(validation.read_bytes())
-            if (
-                evidence["status"] != "passed"
-                or not evidence["cases"]
-                or not all(c["passed"] for c in evidence["cases"])
-                or any(evidence[k] != version[k] for k in ("engine", "sources", "lock"))
-            ):
-                raise ValueError("strategy validation missing or outdated")
-            manifest["validation"] = digest(validation)
-        inputs = {s: snapshot(folder / s, s, diagnostic) for s in config["symbols"]}
-        starts = {m["start"] for m in inputs.values()}
-        if len(starts) != 1:
-            raise ValueError("mismatched snapshot windows")
-        start = starts.pop()
+        inputs = preflight(folder, validation, manifest)
+        start = next(iter(inputs.values()))["start"]
         warmup, checkpoint, split, end = (start + d * DAY for d in (90, 150, 335, 455))
         manifest.update(
             start=start,
@@ -159,13 +252,13 @@ def run(
         frozen: dict = {
             "symbols": {},
             "assumptions": {
-                "maker": "0.00014",
-                "buffer": "0.985",
-                "leverage": 15,
-                "cap": 35,
-                "maintenance": "0.005",
-                "stop": "0.025",
-                "latency_ns": 200000000,
+                "maker": MAKER,
+                "buffer": BUFFER,
+                "leverage": LEVERAGE,
+                "cap": CAP,
+                "maintenance": MAINTENANCE,
+                "stop": STOP,
+                "latency_ns": LATENCY_NS,
                 "cancel_hours": 2,
                 "exit_hours": 24,
                 "topup": "0.15",
@@ -173,6 +266,10 @@ def run(
                 "indicators": "EMA20 SMA seed, ATR14 Wilder, prior 20 volumes, wick floor one tick",
                 "matching": "adaptive; stop-first reorders ambiguous active dual touches only, gaps preserved",
                 "funding": "UTC 00/08/16, same-timestamp mark, exchange settlement",
+                "holding": "timeout submitted 24h from first fill, overtime measured at actual fill",
+                "periods": "closed at right, trades counted at final exit, PnL attributed when realized",
+                "impact": "adverse 2bp on taker exits in stress, rounded away from the mid",
+                "rules_scope": "one snapshot for the entire window",
                 "quotes": "模拟盘口 if missing (one tick passive)"
                 if diagnostic
                 else "Binance Vision bookTicker",
@@ -195,9 +292,9 @@ def run(
                 "substitutions": meta["substitutions"],
             }
             if config["controls"]:
-                plans.extend((symbol, 50000, name, p) for name, p in controls(settings).items())
+                plans.extend(Plan(symbol, 50000, name, p) for name, p in controls(settings).items())
             plans.extend(
-                (symbol, c, path, settings)
+                Plan(symbol, c, path, settings)
                 for c in config["capitals"]
                 for path in ("adaptive", "stop_first")
             )
@@ -224,34 +321,19 @@ def run(
         manifest.update(status="running", freeze=digest(target / "freeze.json"))
         save(target / "run.json", manifest)
 
-        def unlock() -> None:
-            if not manifest["oos_started"]:
+        phase = "development"
+        formal = _development(folder, target, plans, diagnostic, manifest)
+        if formal:
+            phase = "formal replay"
+
+            def unlock() -> None:
                 register(target.parent, start, target.name)
                 manifest.update(oos_started=True)
                 save(target / "run.json", manifest)
-            if tape.marks[-1].ts_init == split:
-                tape.extend(folder / symbol, split, end)
+                for name, history in tape_by_symbol.items():
+                    history.extend(folder / name, split, end)
 
-        formal = []
-        phase = "development"
-        # Spawn independent interpreters so native trader state never crosses paths
-        with ProcessPoolExecutor(
-            max_workers=4, mp_context=multiprocessing.get_context("spawn")
-        ) as pool:
-            jobs = []
-            for plan in plans:
-                if not diagnostic and plan[2] in ("adaptive", "stop_first"):
-                    formal.append(plan)
-                else:
-                    jobs.append(pool.submit(development_path, folder, target, plan, diagnostic))
-            for job in jobs:
-                manifest["paths"].append(job.result())
-                save(target / "run.json", manifest)
-        for plan in formal:
-            symbol = plan[0]
-            tape = tape_by_symbol[symbol]
-            phase = f"{symbol}-{plan[1]}-{plan[2]}"
-            manifest["paths"].append(execute(target, plan, start, tape, False, unlock))
+            manifest["paths"].extend(formal_paths(target, formal, start, tape_by_symbol, unlock))
             save(target / "run.json", manifest)
         phase = "report"
         for symbol, tape in tape_by_symbol.items():

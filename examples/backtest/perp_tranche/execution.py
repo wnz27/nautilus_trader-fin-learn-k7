@@ -6,12 +6,16 @@ from collections.abc import Callable
 from decimal import ROUND_HALF_EVEN
 from decimal import Decimal
 from functools import wraps
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import NamedTuple
 
 from nautilus_trader.backtest import SimulationModule
 from nautilus_trader.backtest import SimulationModuleContext
-from nautilus_trader.common import TimeEvent
+
+
+if TYPE_CHECKING:
+    from nautilus_trader.common import TimeEvent
 from nautilus_trader.model import FIXED_PRECISION
 from nautilus_trader.model import Bar
 from nautilus_trader.model import ClientOrderId
@@ -32,16 +36,21 @@ from .catalog import candle
 from .market import DAY
 from .market import HOUR
 from .market import MINUTE
+from .risk import LATENCY_NS
+from .risk import budget
 from .risk import protection
 from .risk import transfer
 from .signals import Signals
 
 
 def money(value: Decimal) -> Decimal:
+    """Round realized and floating PnL to the native fixed-point precision."""
     return value.quantize(Decimal(1).scaleb(-FIXED_PRECISION), rounding=ROUND_HALF_EVEN)
 
 
 class Point(NamedTuple):
+    """One settled minute of equity, reserves, withdrawals and mark valuation."""
+
     ts: int
     account: Decimal
     reserve: Decimal
@@ -54,6 +63,7 @@ class Vault(SimulationModule):
     """Apply transfers only after the venue has finalized the group."""
 
     def __init__(self, capital: Decimal, parts: int) -> None:
+        """Allocate one tranche to the venue and keep all others outside."""
         self.unit = capital / parts
         self.reserve = capital - self.unit
         self.withdrawn = Decimal(0)
@@ -63,8 +73,8 @@ class Vault(SimulationModule):
         self.events: list[dict] = []
         self.strategy: Short
 
-    def propose(self, ts: int, cash: Decimal, busy: bool) -> list[Money]:
-        if busy or self.pending or ts <= self.last or self.halted:
+    def _propose(self, ts: int, cash: Decimal) -> list[Money]:
+        if self.pending or ts <= self.last or self.halted:
             return []
         self.last = ts
         amount = transfer(cash, self.unit, self.reserve)
@@ -87,18 +97,11 @@ class Vault(SimulationModule):
         return []
 
     def process(self, _ts_now: int, _context: SimulationModuleContext) -> list[Money] | None:
+        """Propose a balance change only after the engine has settled the group."""
         ts_now, context = _ts_now, _context
         s = self.strategy
-        if s.error:
-            raise RuntimeError(s.error)
-        if ts_now in s.settlements:
-            rate = s.settlements.pop(ts_now)
-            amount = Money.from_decimal(-s.net * s.mark * rate, USDT).as_decimal()
-            s.record(ts_now, "funding", rate=rate, mark=s.mark, net=s.net, amount=amount)
-        if s.active and not context.positions and not s.net and not s.live and not s.waiting:
-            s.record(ts_now, "group_end", filled=s.first is not None)
-            s.active = False
-            adjustments = self.propose(ts_now, s.cash(), False)
+        if s.settle(ts_now, bool(context.positions)):
+            adjustments = self._propose(ts_now, s.cash())
             if adjustments and self.pending:
                 self.pending["group"] = s.group
                 return adjustments
@@ -107,6 +110,7 @@ class Vault(SimulationModule):
         return None
 
     def acknowledge(self, _outcomes: Any) -> None:
+        """Update external balances only for confirmed account adjustments."""
         outcomes = _outcomes
         event = self.pending
         if not event:
@@ -121,16 +125,16 @@ class Vault(SimulationModule):
             event.update(kind="transfer_failed", error=outcome.error)
             self.halted = True
         self.events.append(event)
-        if hasattr(self, "strategy"):
-            s = self.strategy
-            if outcome.applied and s.cash() != self.unit:
-                raise ValueError(f"unreconciled adjustment at {event['ts']}")
-            if event["ts"] == s.mark_time:
-                s.value(s.mark_time)
+        s = self.strategy
+        if outcome.applied and s.cash() != self.unit:
+            raise ValueError(f"unreconciled adjustment at {event['ts']}")
+        if event["ts"] == s.mark_time:
+            s.value(s.mark_time)
 
 
 def checked(callback: Callable) -> Callable:
-    # A Python callback error can otherwise be logged without failing a backtest
+    """Propagate callback failures even when the engine logs and continues."""
+
     @wraps(callback)
     def invoke(self: Short, *args: Any) -> None:
         try:
@@ -148,6 +152,7 @@ class Short(Strategy):
     """Use closed bars for decisions and a clock alert for the actual BBO arrival."""
 
     def __init__(self, config: Any) -> None:
+        """Bind an isolated signal history, account and order group to this trial."""
         super().__init__()
         self.trial = config
         self.item = config.tape.item
@@ -179,6 +184,7 @@ class Short(Strategy):
         self.frames = {bar_type(self.item.id, p): p for p in PERIODS}
 
     def record(self, ts: int, kind: str, **values: Any) -> None:
+        """Attach the current signal group to an ordered business event."""
         self.events.append(dict(ts=ts, kind=kind, group=self.group, **values))
 
     def _account(self) -> Any:
@@ -187,10 +193,26 @@ class Short(Strategy):
             raise RuntimeError("missing margin account")
         return account
 
+    def settle(self, ts: int, has_positions: bool) -> bool:
+        """Record the venue funding and release completed groups to the vault."""
+        if self.error:
+            raise RuntimeError(self.error)
+        if ts in self.settlements:
+            rate = self.settlements.pop(ts)
+            amount = Money.from_decimal(-self.net * self.mark * rate, USDT).as_decimal()
+            self.record(ts, "funding", rate=rate, mark=self.mark, net=self.net, amount=amount)
+        if not self.active or has_positions or self.net or self.live or self.waiting:
+            return False
+        self.record(ts, "group_end", filled=self.first is not None)
+        self.active = False
+        return True
+
     def cash(self) -> Decimal:
+        """Read the settled venue balance before mark-to-market adjustments."""
         return self._account().balance_total(USDT).as_decimal()
 
     def value(self, ts: int) -> None:
+        """Sample wealth once per minute, including same-timestamp adjustments."""
         if ts <= self.trial.warmup:
             return
         cash = self.cash()
@@ -204,6 +226,7 @@ class Short(Strategy):
 
     @checked
     def on_start(self) -> None:
+        """Subscribe to the four trade periods, mark prices and funding updates."""
         for frame in self.frames:
             self.subscribe_bars(frame)
         self.subscribe_mark_prices(self.item.id)
@@ -211,12 +234,14 @@ class Short(Strategy):
 
     @checked
     def on_funding_rate(self, funding_rate: FundingRateUpdate) -> None:
+        """Make the rate visible now and defer cash attribution until settlement."""
         self.signals.rate = funding_rate.rate
         self.settlements[funding_rate.ts_init] = funding_rate.rate
         self.record(funding_rate.ts_init, "rate", rate=funding_rate.rate)
 
     @checked
     def on_bar(self, bar: Bar) -> None:
+        """Update indicators and decide only at closed hourly boundaries."""
         period = self.frames[bar.bar_type]
         ts = bar.ts_init
         if period == MINUTE:
@@ -274,6 +299,7 @@ class Short(Strategy):
 
     @checked
     def on_time_event(self, event: TimeEvent) -> None:
+        """Route quote, cancellation and holding deadlines to their original group."""
         action, group = str(event.name).split("-")
         if int(group) != self.group or not self.active:
             return
@@ -293,6 +319,7 @@ class Short(Strategy):
             ts, "quote", decision=self.group, bid=bid, ask=ask, quote_time=seen, source=source
         )
         if ts >= self.trial.stop:
+            self.active = False
             self.record(ts, "skip", reason="end")
             return
         first = Decimal(bid if self.side == 1 else ask)
@@ -301,14 +328,15 @@ class Short(Strategy):
             free, self.cash(), self.side, first, self.signal["price"], self.signal["atr"]
         )
         if not plan:
+            self.active = False
             self.record(ts, "skip", reason="contract or exposure")
             return
         self.record(
             ts,
             "plan",
             legs=len(plan),
-            budget=free * Decimal(".985") * 15,
-            loss=free * Decimal(".985") * 15 - sum(p * q for p, q in plan),
+            budget=budget(free),
+            loss=budget(free) - sum(p * q for p, q in plan),
         )
         self._alert("expire", ts + 2 * HOUR)
         for i, (price, qty) in enumerate(plan, 1):
@@ -333,7 +361,7 @@ class Short(Strategy):
 
     def _latency(self) -> None:
         # Wake the venue at command arrival, before the next minute changes the book
-        ts = self.clock.timestamp_ns() + 200_000_000
+        ts = self.clock.timestamp_ns() + LATENCY_NS
         if ts != self.flush_at:
             self.flush_at = ts
             self._alert(f"settle{ts}", ts)
@@ -349,6 +377,7 @@ class Short(Strategy):
 
     @checked
     def on_order_event(self, event: Any) -> None:
+        """Track live orders and initiate cleanup on failed protection."""
         key = event.client_order_id
         ts = event.ts_event
         status = type(event).__name__
@@ -370,7 +399,7 @@ class Short(Strategy):
             self.exiting = True
             self._cancel(entries_only=True)
         elif (
-            status in {"OrderRejected", "OrderDenied", "OrderModifyDenied", "OrderModifyRejected"}
+            status in {"OrderDenied", "OrderRejected", "OrderModifyDenied", "OrderModifyRejected"}
             and self.net
         ):
             if role in ("stop", "take"):
@@ -455,6 +484,7 @@ class Short(Strategy):
 
     @checked
     def on_mark_price(self, mark_price: MarkPriceUpdate) -> None:
+        """Reconcile protection with fills from this minute before advancing time."""
         self.mark = mark_price.value.as_decimal()
         self.mark_time = mark_price.ts_init
         if self.refresh and self.net:
@@ -468,7 +498,7 @@ class Short(Strategy):
     def _protect(self, ts: int) -> None:
         stop, take = protection(self.side, self.average, self.rules.tick, self.params.take)
         self.limits = (stop, take)
-        self.effective = ts + 200_000_000
+        self.effective = ts + LATENCY_NS
         qty = Quantity.from_decimal_dp(abs(self.net), self.item.size_precision)
         side = OrderSide.SELL if self.net > 0 else OrderSide.BUY
         self.record(ts, "protect", qty=abs(self.net), stop=stop, take=take, average=self.average)
