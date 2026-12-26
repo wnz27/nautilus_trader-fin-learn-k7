@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/workflow-btc-eth-perp-strategies-20261130-180056/candidate.json",
+    "sha256": "6acd906b850cdeedc05bc78641860c26b6ba7325888b74758bc2592d112e51b8",
+    "bytes": 8268
+  },
+  "artifact": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/docs/zk_dev/perp_tranche_momentum/btc-eth-perp-strategies.html",
+    "sha256": "a9bed731e4a7ec37794c56a0b2022e92861d939519d48320768d322ce9bf59bd",
+    "bytes": 947977
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/docs/zk_dev/perp_tranche_momentum/btc-eth-perp-strategies.finalize.json",
+    "summaryReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/docs/zk_dev/perp_tranche_momentum/btc-eth-perp-strategies.finalize-summary.json",
+    "browserCheckReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/docs/zk_dev/perp_tranche_momentum/btc-eth-perp-strategies.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.0",
+    "availableVersion": "3.3.2",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.2",
+    "severity": "normal",
+    "summary": "Includes archify-pr in default installs, adds offline in-page update notices with Agent prompts, speeds slow update checks, and polishes PR diagrams.",
+    "checkedAt": "2026-11-30T10:02:47.714Z",
+    "source": "network",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.0 → 3.3.2. A newer release is available. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.2. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:932d915f83fdbf44796cc6b20b085455a763491306e1b8dee92047e11dddc0ea"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 5335,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

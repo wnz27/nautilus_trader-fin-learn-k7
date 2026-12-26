@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "05dab357-62b9-4d98-a2c3-6724c025a9ea",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/workflow-btc-eth-perp-strategies-20261130-180056/candidate.json",
+  "output": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/docs/zk_dev/perp_tranche_momentum/btc-eth-perp-strategies.html",
+  "specification": {
+    "sha256": "f82df8239ea42f40f1b5ebe86c7a1fbb6ce26dadeebdac5a8170bb5da2757993",
+    "bytes": 9005
+  },
+  "artifact": {
+    "sha256": "8e765b64a49d686b6016b6e9a7c61f2ff6608d6f416bee4936fa1f9f71abc3e7",
+    "bytes": 948870
+  }
+}

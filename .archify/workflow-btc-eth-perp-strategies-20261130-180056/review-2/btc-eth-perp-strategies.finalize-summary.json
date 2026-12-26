@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/workflow-btc-eth-perp-strategies-20261130-180056/candidate.json",
+    "sha256": "f82df8239ea42f40f1b5ebe86c7a1fbb6ce26dadeebdac5a8170bb5da2757993",
+    "bytes": 9005
+  },
+  "artifact": {
+    "path": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/docs/zk_dev/perp_tranche_momentum/btc-eth-perp-strategies.html",
+    "sha256": "8e765b64a49d686b6016b6e9a7c61f2ff6608d6f416bee4936fa1f9f71abc3e7",
+    "bytes": 948870
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/workflow-btc-eth-perp-strategies-20261130-180056/review-2/btc-eth-perp-strategies.finalize.json",
+    "summaryReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/workflow-btc-eth-perp-strategies-20261130-180056/review-2/btc-eth-perp-strategies.finalize-summary.json",
+    "browserCheckReceipt": "/Users/f27/learn/fin_ai/nautilus_trader-fin-learn-k7/.archify/workflow-btc-eth-perp-strategies-20261130-180056/review-2/btc-eth-perp-strategies.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.3.0",
+    "availableVersion": "3.3.2",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.2",
+    "severity": "normal",
+    "summary": "Includes archify-pr in default installs, adds offline in-page update notices with Agent prompts, speeds slow update checks, and polishes PR diagrams.",
+    "checkedAt": "2026-11-30T10:02:47.714Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.3.0 → 3.3.2. A previous check at 2026-11-30T10:02:47.714Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.2. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:932d915f83fdbf44796cc6b20b085455a763491306e1b8dee92047e11dddc0ea"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 5467,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}
