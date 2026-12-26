@@ -226,6 +226,7 @@ def result(strategy: Short) -> Result:
         "pending": {str(k): r for k, r in strategy.live.items()},
         "cash": strategy.cash(),
         "halted": strategy.vault.halted,
+        "retry_cleanup": strategy.retry_cleanup,
     }
     return Result(strategy.events.copy(), strategy.points.copy(), terminal)
 

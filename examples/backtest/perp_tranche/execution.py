@@ -177,6 +177,7 @@ class Short(Strategy):
         self.average = Decimal(0)
         self.error = ""
         self.exiting = False
+        self.retry_cleanup = False
         self.refresh = False
         self.flush_at = -1
         self.limits: tuple[Decimal, Decimal] | None = None
@@ -405,7 +406,12 @@ class Short(Strategy):
             if role in ("stop", "take"):
                 self._exit(ts, "protection_failed")
             elif role == "cleanup":
-                self.error = f"failed reduce-only exit at {ts}"
+                # A partial exit can consume the entire last minute's closing
+                # print. Wait for fresh liquidity before clearing late entries.
+                if status == "OrderRejected" and str(event.reason).startswith("No market for "):
+                    self.retry_cleanup = True
+                else:
+                    self.error = f"failed reduce-only exit at {ts}"
 
     def _fill(self, event: OrderFilled, role: str) -> None:
         ts = event.ts_event
@@ -458,6 +464,7 @@ class Short(Strategy):
             self._cancel()
             self.limits = None
             self.refresh = False
+            self.retry_cleanup = False
         elif self.exiting:
             self._cancel(entries_only=True)
             if entry or role in ("stop", "cleanup"):
@@ -487,6 +494,10 @@ class Short(Strategy):
         """Reconcile protection with fills from this minute before advancing time."""
         self.mark = mark_price.value.as_decimal()
         self.mark_time = mark_price.ts_init
+        if self.retry_cleanup and self.net:
+            self.retry_cleanup = False
+            self._exit(self.mark_time, "remainder")
+            return
         if self.refresh and self.net:
             self.refresh = False
             try:

@@ -52,6 +52,13 @@ class Validation:
         """Start an empty validation record."""
         self.cases: list[dict] = []
 
+    def pytest_deselected(self, items: list) -> None:
+        """Reject external pytest options that would omit required scenarios."""
+        self.cases.extend(
+            {"scenario": item.nodeid, "passed": False, "difference": "deselected", "events": []}
+            for item in items
+        )
+
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Preserve the first assertion difference or fixture failure."""
         if report.when == "call" or not report.passed:
@@ -60,7 +67,7 @@ class Validation:
                     "scenario": report.nodeid,
                     "passed": report.passed,
                     "difference": None if report.passed else report.longreprtext,
-                    "events": [v for k, v in report.user_properties if k == "events"],
+                    "events": [json.loads(v) for k, v in report.user_properties if k == "events"],
                 }
             )
 

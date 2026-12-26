@@ -14,6 +14,7 @@
 # -------------------------------------------------------------------------------------------------
 """Replay deterministic, hand-priced paths through the native engine."""
 
+import json
 from collections.abc import Callable
 from decimal import Decimal
 from types import SimpleNamespace
@@ -55,7 +56,7 @@ def run_path(record_property) -> Callable[..., Result]:
 
     def run(**options: Any) -> Result:
         result = replay(**options)
-        record_property("events", result.events)
+        record_property("events", json.dumps(result.events, default=str))
         return result
 
     return run
@@ -528,3 +529,34 @@ def test_later_extremes_cannot_change_orders_or_fill_on_higher_bars(
         assert any(e["kind"] == "fill" for e in events) == (low == 85)
         histories.append(prior)
     assert histories[0] == histories[1]
+
+
+@pytest.mark.parametrize("volume", [8, 10000])
+def test_fills_during_cancellation_clear_the_residual_position(
+    volume: int,
+    run_path: Callable[..., Result],
+) -> None:
+    """Drain late entries even when the first market exit consumes all visible liquidity."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 1),
+            bar(t + 2 * MINUTE, 115, 116, 110, 111, volume),
+            bar(t + 3 * MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 4 * MINUTE, 111, 112, 110, 111, 10000),
+        ],
+    )
+    result = run_path(**data)
+    fills = [e for e in result.events if e["kind"] == "fill"]
+    assert fills[2]["role"] == "take"
+    assert fills[2]["net"] == 0
+    assert fills[3]["role"].startswith("entry")
+    assert fills[-1]["role"] == "cleanup"
+    assert all(e["net"] >= 0 for e in fills)
+    assert result.terminal["net"] == 0
+    assert not result.terminal["pending"]
+    metrics = summary(result.events, result.points, BASE, data["stop"], Decimal(1000), Decimal(0))
+    assert metrics["difference"] == 0
+    assert metrics["closed"] == 2
+    assert metrics["counts"]["group_end"] == 1
