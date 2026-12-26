@@ -30,7 +30,10 @@ use strum::{Display, EnumIter, EnumString, FromRepr};
 
 use crate::{
     catalog::factory::{CatalogConnectConfig, PARQUET_CATALOG_FACTORY_NAME},
-    common::{backend_name::backend_type, paths::local_writer_directory},
+    common::{
+        backend_name::backend_type,
+        paths::{local_writer_directory, validate_writer_storage_directory},
+    },
     writer::factory::WriterBackendType,
 };
 
@@ -50,7 +53,7 @@ backend_type!(
 /// case. `lz4` writes Parquet `LZ4_RAW` and also parses from `lz4_raw`. LZO has no variant
 /// because the Parquet writer cannot produce LZO files.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumIter, EnumString,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumIter, EnumString, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(ascii_case_insensitive)]
@@ -74,7 +77,7 @@ pub enum CatalogCompression {
         reason = "config deserializes plain fields; unsafe methods come from generated PyO3 integration"
     )
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[builder(finish_fn(name = build_inner, vis = ""))]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(
@@ -303,7 +306,7 @@ pub(crate) fn validate_catalog_counts(
 }
 
 /// Configuration for file rotation in streaming output.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RotationConfig {
     /// Rotate based on file size.
@@ -413,9 +416,13 @@ impl RotationConfig {
 
 /// The rotation policy of a streaming writer, without its parameters.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Display, FromRepr, EnumIter, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumIter, EnumString, FromRepr)]
 #[strum(ascii_case_insensitive)]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.persistence")
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
@@ -426,10 +433,6 @@ impl RotationConfig {
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE",
     )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.persistence")
 )]
 pub enum RotationMode {
     Size,
@@ -452,7 +455,7 @@ fn default_rotation_timezone() -> String {
 }
 
 /// Record filter entry for streaming persistence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamingRecordFilterConfig {
     /// Record family to write.
@@ -486,7 +489,7 @@ pub struct StreamingRecordFilterConfig {
     feature = "python",
     pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.persistence")
 )]
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[builder(finish_fn(name = build_inner, vis = ""))]
 #[serde(deny_unknown_fields)]
 pub struct StreamingConfig {
@@ -576,21 +579,7 @@ impl StreamingConfig {
     pub fn validate(&self) -> ConfigResult<()> {
         let mut errors = ConfigErrorCollector::new();
 
-        if self.writer_path.trim().is_empty() {
-            errors.push(ConfigError::empty_field("writer_path"));
-        } else {
-            errors.check(
-                local_writer_directory(&self.writer_path).is_ok(),
-                ConfigError::invalid_value(
-                    "writer_path",
-                    format!(
-                        "must be a local path because streaming appends to local files, was {}",
-                        self.writer_path
-                    ),
-                ),
-            );
-        }
-
+        errors.collect(self.validate_writer_path());
         let flush_interval_ms = self.flush_interval_ms;
         errors.check(
             flush_interval_ms > 0,
@@ -671,6 +660,29 @@ impl StreamingConfig {
         }
 
         errors.into_result()
+    }
+
+    fn validate_writer_path(&self) -> ConfigResult<()> {
+        if self.writer_path.trim().is_empty() {
+            return Err(ConfigError::empty_field("writer_path"));
+        }
+
+        let directory = local_writer_directory(&self.writer_path).map_err(|_| {
+            ConfigError::invalid_value(
+                "writer_path",
+                format!(
+                    "must be a local path because streaming appends to local files, was {}",
+                    self.writer_path
+                ),
+            )
+        })?;
+
+        if self.writer_backend().is_parquet() {
+            validate_writer_storage_directory(&directory)
+                .map_err(|e| ConfigError::invalid_value("writer_path", e.to_string()))?;
+        }
+
+        Ok(())
     }
 
     /// Returns the writer backend: `Feather` without a catalog, otherwise the catalog's backend.
@@ -1083,6 +1095,36 @@ read_only = true
                  files, was {writer_path}"
             ),
         );
+    }
+
+    #[cfg(windows)]
+    #[rstest]
+    #[case::native(r"\\localhost\share\stream", CatalogBackendType::Parquet)]
+    #[case::uri("file:////LOCALHOST/share/stream", CatalogBackendType::Parquet)]
+    #[case::verbatim(r"\\?\UNC\localhost\share\stream", CatalogBackendType::Parquet)]
+    #[case::registered_name(
+        "file:////localhost/share/stream",
+        CatalogBackendType::External(WriterBackendType::Parquet.to_string())
+    )]
+    fn streaming_config_rejects_localhost_unc_for_parquet(
+        #[case] writer_path: &str,
+        #[case] backend: CatalogBackendType,
+    ) {
+        let catalog = DataCatalogConfig::new("/data/catalog".to_string(), None, Some(backend));
+        let mut config = streaming_config(Some(catalog));
+        config.writer_path = writer_path.to_string();
+        config.replace_existing = true;
+
+        let error = config.validate().unwrap_err();
+        config.catalog = None;
+        let feather_validation = config.validate();
+
+        assert_eq!(
+            error.to_string(),
+            "invalid writer_path: Windows localhost UNC paths are unsupported for writer storage; \
+             use the local disk path",
+        );
+        assert_eq!(feather_validation, Ok(()));
     }
 
     #[rstest]

@@ -98,6 +98,15 @@ IN_SCOPE_CRATES=(
 # - Test-only or placeholder: common/testing.rs, http/parse.rs.
 
 ADAPTER_PATHS=(
+  "crates/adapters/aperiodic/src/config.rs"
+  "crates/adapters/aperiodic/src/data.rs"
+  "crates/adapters/aperiodic/src/http/client.rs"
+  "crates/adapters/aperiodic/src/http/history.rs"
+  "crates/adapters/aperiodic/src/http/parse.rs"
+  "crates/adapters/aperiodic/src/loaders.rs"
+  "crates/adapters/aperiodic/src/parquet.rs"
+  "crates/adapters/aperiodic/src/websocket/client.rs"
+  "crates/adapters/aperiodic/src/websocket/replay.rs"
   "crates/adapters/coinapi/src/config.rs"
   "crates/adapters/coinapi/src/data.rs"
   "crates/adapters/coinapi/src/loaders.rs"
@@ -141,6 +150,11 @@ ADAPTER_PATHS=(
   "crates/adapters/finfeed/src/http/query.rs"
   "crates/adapters/finfeed/src/instruments.rs"
   "crates/adapters/finfeed/src/loaders.rs"
+
+  "crates/adapters/gridnews/src/config.rs"
+  "crates/adapters/gridnews/src/data.rs"
+  "crates/adapters/gridnews/src/http.rs"
+  "crates/adapters/gridnews/src/stream.rs"
 
   "crates/adapters/kalshi/src/book/sync.rs"
   "crates/adapters/kalshi/src/config.rs"

@@ -38,7 +38,7 @@ use crate::common::{
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/market/instrument>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -65,7 +65,7 @@ pub struct BybitInstrumentsInfoParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/market/tickers>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -86,7 +86,7 @@ pub struct BybitTickersParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/market/kline>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(setter(into, strip_option), default)]
 pub struct BybitKlinesParams {
@@ -118,7 +118,7 @@ impl Default for BybitKlinesParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/market/recent-trade>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(setter(into, strip_option), default)]
 pub struct BybitTradesParams {
@@ -148,7 +148,7 @@ impl Default for BybitTradesParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/market/history-fund-rate>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(setter(into, strip_option), default)]
 pub struct BybitFundingParams {
@@ -178,7 +178,7 @@ impl Default for BybitFundingParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/market/orderbook>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[builder(setter(into, strip_option), default)]
 pub struct BybitOrderbookParams {
     pub category: BybitProductType,
@@ -201,7 +201,7 @@ impl Default for BybitOrderbookParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/asset/coin-info>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -215,7 +215,7 @@ pub struct BybitCoinInfoParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/account/fee-rate>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -233,7 +233,7 @@ pub struct BybitFeeRateParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/account/wallet-balance>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitWalletBalanceParams {
     pub account_type: BybitAccountType,
@@ -246,7 +246,7 @@ pub struct BybitWalletBalanceParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/position>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -273,7 +273,7 @@ pub struct BybitPositionListParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/account/set-margin-mode>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitSetMarginModeParams {
     pub set_margin_mode: BybitMarginMode,
@@ -283,7 +283,7 @@ pub struct BybitSetMarginModeParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/position/leverage>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitSetLeverageParams {
     pub category: BybitProductType,
@@ -296,7 +296,7 @@ pub struct BybitSetLeverageParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/position/position-mode>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitSwitchModeParams {
     pub category: BybitProductType,
@@ -315,7 +315,7 @@ pub struct BybitSwitchModeParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/position/trading-stop>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitSetTradingStopParams {
     pub category: BybitProductType,
@@ -354,7 +354,7 @@ pub struct BybitSetTradingStopParams {
 /// # References
 ///
 /// - <https://bybit-exchange.github.io/docs/v5/account/borrow>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBorrowParams {
     pub coin: String,
@@ -366,7 +366,7 @@ pub struct BybitBorrowParams {
 /// # References
 ///
 /// - <https://bybit-exchange.github.io/docs/v5/account/no-convert-repay>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitNoConvertRepayParams {
     pub coin: String,
@@ -380,7 +380,7 @@ pub struct BybitNoConvertRepayParams {
 /// # References
 ///
 /// - <https://bybit-exchange.github.io/docs/v5/account/repay>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitRepayParams {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,7 +399,7 @@ pub struct BybitRepayParams {
 /// # References
 ///
 /// - <https://bybit-exchange.github.io/docs/v5/asset/withdraw>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitWithdrawParams {
     pub coin: String,
@@ -432,7 +432,7 @@ pub struct BybitWithdrawParams {
 /// # References
 ///
 /// - <https://bybit-exchange.github.io/docs/v5/asset/withdraw/withdraw-record>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 pub struct BybitWithdrawalRecordsParams {
@@ -462,11 +462,100 @@ pub struct BybitWithdrawalRecordsParams {
     pub cursor: Option<String>,
 }
 
+/// Query parameters for `GET /v5/account/transaction-log`.
+///
+/// Without `start_time` and `end_time` Bybit returns the last 24 hours. With only one of them it
+/// returns the 24 hours from `start_time` or up to `end_time`. With both, the window must not
+/// exceed 7 days.
+///
+/// # References
+///
+/// - <https://bybit-exchange.github.io/docs/v5/account/transaction-log>
+#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[serde(rename_all = "camelCase")]
+#[builder(default)]
+pub struct BybitTransactionLogParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub account_type: Option<BybitAccountType>,
+    /// Filters by product category. Bybit documents more categories than [`BybitProductType`]
+    /// covers; entries of those come back only without a category filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub category: Option<BybitProductType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub currency: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub base_coin: Option<String>,
+    /// The transaction type, such as `TRADE`, `SETTLEMENT` or `TRANSFER_IN`.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub transaction_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub trans_sub_type: Option<String>,
+    /// Window start in UNIX milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub start_time: Option<i64>,
+    /// Window end in UNIX milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub end_time: Option<i64>,
+    /// Page size, 1 to 50 (Bybit's default is 20).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[builder(setter(strip_option))]
+    pub limit: Option<u32>,
+    /// A `nextPageCursor` exactly as Bybit returned it.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_page_cursor"
+    )]
+    #[builder(setter(strip_option))]
+    pub cursor: Option<String>,
+}
+
+/// Serializes a page cursor so the query carries it exactly as Bybit returned it.
+///
+/// Bybit returns `nextPageCursor` already percent-encoded (for example `21963%3A1%2C14954%3A1`)
+/// and its official SDKs append the token to the query unchanged. The query encoder escapes `%`
+/// again, so the token is decoded first and the encoder restores it. Only a token the encoder
+/// reproduces byte for byte is accepted, such as one with uppercase escapes and no raw delimiters.
+/// Any other token is refused rather than sent in a rewritten form, which would no longer be the
+/// token Bybit issued and could name the same page as a different-looking cursor.
+fn serialize_page_cursor<S>(cursor: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::Error;
+
+    let Some(cursor) = cursor else {
+        return serializer.serialize_none();
+    };
+    let query = format!("cursor={cursor}");
+    let decoded: Vec<(String, String)> =
+        serde_urlencoded::from_str(&query).map_err(S::Error::custom)?;
+
+    match decoded.as_slice() {
+        [(_, token)]
+            if serde_urlencoded::to_string([("cursor", token)])
+                .is_ok_and(|encoded| encoded == query) =>
+        {
+            serializer.serialize_str(token)
+        }
+        _ => Err(S::Error::custom(format!(
+            "page cursor {cursor:?} is not in the canonical percent-encoded form"
+        ))),
+    }
+}
+
 /// Order entry payload for `POST /v5/order/create-batch`.
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/batch-place>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBatchPlaceOrderEntry {
     pub symbol: String,
@@ -558,7 +647,7 @@ pub struct BybitBatchPlaceOrderEntry {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/batch-place>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBatchPlaceOrderParams {
     pub category: BybitProductType,
@@ -575,7 +664,7 @@ pub struct BybitBatchPlaceOrderParams {
 ///
 /// `tp_trigger_price` / `sl_trigger_price` are intentionally absent: the create-order entry does
 /// not carry them (the mainnet WS Trade API does, via separate fields).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct BybitNativeTpSlParams {
     pub take_profit: Option<String>,
     pub stop_loss: Option<String>,
@@ -614,7 +703,7 @@ impl BybitNativeTpSlParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/create-order>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitPlaceOrderParams {
     #[serde(flatten)]
@@ -632,7 +721,7 @@ pub struct BybitPlaceOrderParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/batch-amend>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBatchAmendOrderEntry {
     pub symbol: String,
@@ -686,7 +775,7 @@ pub struct BybitBatchAmendOrderEntry {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/batch-amend>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBatchAmendOrderParams {
     pub category: BybitProductType,
@@ -697,7 +786,7 @@ pub struct BybitBatchAmendOrderParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/amend-order>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitAmendOrderParams {
     #[serde(flatten)]
@@ -709,7 +798,7 @@ pub struct BybitAmendOrderParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/batch-cancel>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBatchCancelOrderEntry {
     pub symbol: String,
@@ -730,7 +819,7 @@ pub struct BybitBatchCancelOrderEntry {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/batch-cancel>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitBatchCancelOrderParams {
     pub category: BybitProductType,
@@ -741,7 +830,7 @@ pub struct BybitBatchCancelOrderParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/cancel-order>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 pub struct BybitCancelOrderParams {
     #[serde(flatten)]
@@ -753,7 +842,7 @@ pub struct BybitCancelOrderParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/cancel-all>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -780,7 +869,7 @@ pub struct BybitCancelAllOrdersParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/open-order>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -819,7 +908,7 @@ pub struct BybitOpenOrdersParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/order-list>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -864,11 +953,19 @@ pub struct BybitOrderHistoryParams {
     pub cursor: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BybitTerminalOrderHistoryParams<'a> {
+    #[serde(flatten)]
+    pub(crate) history: &'a BybitOrderHistoryParams,
+    pub(crate) order_status: &'static str,
+}
+
 /// Query parameters for `GET /v5/execution/list`.
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/order/execution>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -904,25 +1001,29 @@ pub struct BybitTradeHistoryParams {
     pub cursor: Option<String>,
 }
 
-/// Request-side permission patch for API-key update endpoints (`PascalCase`).
+/// Request-side permissions for API-key update endpoints (`PascalCase`).
 ///
-/// Kept separate from the response-side
-/// [`crate::http::models::BybitApiKeyPermissions`]: every field here is
-/// `Option<Vec<String>>` with `skip_serializing_if`, so an unset bucket is
-/// omitted from the request body entirely rather than being serialized as an
-/// explicit empty array (which the venue treats as "clear all permissions").
+/// Serialization omits unset categories and preserves explicit empty arrays.
+/// See [`crate::http::models::BybitApiKeyPermissions`] for response permissions.
 ///
-/// The field set is the superset of the master and sub-account permission
-/// tables. Buckets that only appear for master-account keys (`FiatP2P`,
-/// `FiatBybitPay`, `FiatBitPay`, `FiatConvertBroker`, `BitCard`, `ByXPost`)
-/// must not be set when calling `POST /v5/user/update-sub-api`; callers are
-/// expected to only populate the buckets documented for the endpoint being
-/// invoked.
+/// Callers set only the categories documented for the endpoint. With [`BybitUpdateSubApiParams`],
+/// follow the [subaccount request parameters](https://bybit-exchange.github.io/docs/v5/user/modify-sub-apikey#request-parameters)
+/// and include any other permissions to retain. For self-updates, the signing key needs Account
+/// Transfer or Sub Member Transfer permission.
+///
+/// Bybit Pay Orders applies to standard subaccounts (`memberType=1` in the subaccount list)
+/// whose master UID is on the Bybit Pay allowlist. Set `read_only(true)` to send `readOnly=1` and
+/// use `FiatBitPay` with `["FaitPayOrder"]` to grant the permission or `[]` to revoke it.
+///
+/// `Compliance` applies to Bybit Global read-write master keys. When changing other permission
+/// categories, include the current list to retain the grant. An empty list revokes it. Revoke the
+/// grant before switching the key to read-only. Omit `permissions` on [`BybitUpdateMasterApiParams`]
+/// to leave permissions unchanged.
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/user/modify-sub-apikey>
 /// - <https://bybit-exchange.github.io/docs/v5/user/modify-master-apikey>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "PascalCase")]
 #[builder(default)]
 #[builder(setter(into, strip_option))]
@@ -965,6 +1066,8 @@ pub struct BybitApiKeyPermissionUpdate {
     // Bybit uses `"ByXPost"` - PascalCase rename would emit `"ByxPost"`.
     #[serde(rename = "ByXPost", skip_serializing_if = "Option::is_none")]
     pub byx_post: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compliance: Option<Vec<String>>,
 }
 
 /// Body parameters for `POST /v5/user/update-sub-api`.
@@ -974,7 +1077,7 @@ pub struct BybitApiKeyPermissionUpdate {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/user/modify-sub-apikey>
-#[derive(Debug, Clone, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(setter(into))]
 pub struct BybitUpdateSubApiParams {
@@ -1014,7 +1117,7 @@ impl Zeroize for BybitUpdateSubApiParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/user/modify-master-apikey>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -1038,7 +1141,7 @@ pub struct BybitUpdateMasterApiParams {
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/user/page-subuid>
 /// - <https://bybit-exchange.github.io/docs/v5/user/fund-subuid-list>
-#[derive(Clone, Debug, Deserialize, Serialize, Default, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(default)]
 #[builder(setter(into))]
@@ -1059,7 +1162,7 @@ pub struct BybitSubMembersPageParams {
 ///
 /// # References
 /// - <https://bybit-exchange.github.io/docs/v5/user/list-sub-apikeys>
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[serde(rename_all = "camelCase")]
 #[builder(setter(into))]
 pub struct BybitSubApiKeysParams {
@@ -1075,6 +1178,7 @@ pub struct BybitSubApiKeysParams {
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
+    use serde_json::json;
     use zeroize::Zeroize;
 
     use super::*;
@@ -1097,6 +1201,95 @@ mod tests {
 
         params.zeroize();
         assert!(params.api_key.is_none());
+    }
+
+    #[rstest]
+    #[case::grant(
+        Some(vec!["FaitPayOrder".to_string()]),
+        json!({"Spot": ["SpotTrade"], "Wallet": ["AccountTransfer"], "FiatBitPay": ["FaitPayOrder"]}),
+    )]
+    #[case::revoke(
+        Some(vec![]),
+        json!({"Spot": ["SpotTrade"], "Wallet": ["AccountTransfer"], "FiatBitPay": []}),
+    )]
+    #[case::omitted(
+        None,
+        json!({"Spot": ["SpotTrade"], "Wallet": ["AccountTransfer"]}),
+    )]
+    fn test_update_sub_api_serializes_fiat_bit_pay(
+        #[case] fiat_bit_pay: Option<Vec<String>>,
+        #[case] expected_permissions: serde_json::Value,
+    ) {
+        let permissions = BybitApiKeyPermissionUpdate {
+            spot: Some(vec!["SpotTrade".to_string()]),
+            wallet: Some(vec!["AccountTransfer".to_string()]),
+            fiat_bit_pay,
+            ..Default::default()
+        };
+
+        let params = BybitUpdateSubApiParamsBuilder::default()
+            .read_only(true)
+            .permissions(permissions)
+            .build()
+            .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(params).unwrap(),
+            json!({"readOnly": 1, "permissions": expected_permissions}),
+        );
+    }
+
+    #[rstest]
+    #[case::omitted(None)]
+    #[case::revoke(Some(vec![]))]
+    #[case::grant(Some(vec!["ComplianceAppeal"]))]
+    #[case::unknown(Some(vec!["ComplianceAppeal", "FutureCompliancePermission"]))]
+    fn test_roundtrip_master_api_key_permission_update(#[case] compliance: Option<Vec<&str>>) {
+        let mut body = json!({
+            "readOnly": 0,
+            "permissions": {
+                "Spot": ["SpotTrade"],
+                "Wallet": ["AccountTransfer", "SubMemberTransfer"],
+                "Exchange": ["ExchangeHistory"],
+            },
+        });
+
+        if let Some(values) = compliance {
+            body["permissions"]["Compliance"] = json!(values);
+        }
+
+        let params: BybitUpdateMasterApiParams = serde_json::from_value(body.clone()).unwrap();
+
+        assert_eq!(serde_json::to_value(params).unwrap(), body);
+    }
+
+    #[rstest]
+    #[case::bybit_escaped("1001%3A1%2C1001%3A1", "cursor=1001%3A1%2C1001%3A1")]
+    #[case::plain("page-2", "cursor=page-2")]
+    fn test_transaction_log_params_send_cursor_as_returned(
+        #[case] cursor: &str,
+        #[case] expected: &str,
+    ) {
+        let params = BybitTransactionLogParamsBuilder::default()
+            .cursor(cursor.to_string())
+            .build()
+            .unwrap();
+
+        assert_eq!(serde_urlencoded::to_string(&params).unwrap(), expected);
+    }
+
+    #[rstest]
+    #[case::lowercase_escapes("1001%3a1%2c1001%3a1")]
+    #[case::escaped_space("p%20q")]
+    #[case::invalid_utf8("%FF")]
+    #[case::raw_delimiter("a&limit=50")]
+    fn test_transaction_log_params_reject_a_cursor_the_query_would_alter(#[case] cursor: &str) {
+        let params = BybitTransactionLogParamsBuilder::default()
+            .cursor(cursor.to_string())
+            .build()
+            .unwrap();
+
+        assert!(serde_urlencoded::to_string(&params).is_err());
     }
 
     #[rstest]

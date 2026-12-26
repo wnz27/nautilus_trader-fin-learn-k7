@@ -1317,7 +1317,7 @@ fn build_payload_entry(seq: u64, ts_init: u64, payload: &[u8]) -> EventStoreEntr
     )
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 enum GeneratedReplayAction {
     Account { balance: u32 },
     Order { stage: u8 },
@@ -1572,7 +1572,7 @@ proptest! {
     })]
 
     /// For any batch of valid entries, append-then-scan returns the same payload
-    /// bytes and hashes in seq order, and high_watermark equals the batch length.
+    /// bytes and hashes in sequence order, and `high_watermark` equals the batch length.
     #[rstest]
     fn prop_append_then_scan_roundtrip(
         payloads in proptest::collection::vec(

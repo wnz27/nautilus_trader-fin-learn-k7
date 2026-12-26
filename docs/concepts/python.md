@@ -81,7 +81,7 @@ cache-backing contract.
 
 The generated type stubs under `python/nautilus_trader/` define the supported Rust-bound Python surface. They
 record public classes, methods, properties, parameters, and return types from the Rust binding
-sources. The [Python API reference](../api_reference/index.md) renders the same public modules and
+sources. The [Python API reference](/docs/python-api-latest/index.html) renders the same public modules and
 their documentation.
 
 A runtime attribute on a Rust-bound class absent from the generated stubs is not part of the supported contract.
@@ -149,4 +149,4 @@ are exposed through each path.
 - [Live trading](live.md) - LiveNode lifecycle and hosted event loops.
 - [Backtesting](backtesting/) - Backtest engines, nodes, data, and venues.
 - [Adapters](adapters.md) - Official adapter configuration and routing.
-- [Migration from v1](../../MIGRATION_V2.md) - Python API changes and migration boundaries.
+- [Migration from v1](https://github.com/nautechsystems/nautilus_trader/blob/develop/MIGRATION_V2.md) - Python API changes and migration boundaries.

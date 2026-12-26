@@ -35,7 +35,7 @@ pub(super) const TIME_RANGE_GENERATOR: &str = "time_range_generator";
 const TIME_RANGE_DURATIONS_SECONDS: &str = "durations_seconds";
 const TIME_RANGE_POINT_DATA: &str = "point_data";
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub(super) struct TimeRangePipelineState {
     parent: RequestCommand,
     generator: DefaultTimeRangeGenerator,
@@ -47,7 +47,7 @@ pub(super) struct TimeRangePipelineState {
     last_response: Option<DataResponse>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct DefaultTimeRangeGenerator {
     prev_request_end_ns: UnixNanos,
     last_end_ns: UnixNanos,
@@ -59,7 +59,7 @@ struct DefaultTimeRangeGenerator {
     stopped: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TimeRangeWindow {
     start_ns: UnixNanos,
     end_ns: UnixNanos,
@@ -245,6 +245,20 @@ impl DataEngine {
             .get_mut(&parent_id)
             .is_some_and(|state| std::mem::take(&mut state.child_data_count) > 0);
 
+        #[cfg(feature = "streaming")]
+        if self.defer_backtest_time_range_request(parent_id, data_received) {
+            return true;
+        }
+
+        self.continue_time_range_pipeline_request(parent_id, data_received);
+        true
+    }
+
+    pub(super) fn continue_time_range_pipeline_request(
+        &mut self,
+        parent_id: UUID4,
+        data_received: bool,
+    ) {
         if let Err(e) =
             self.dispatch_next_time_range_pipeline_request(parent_id, Some(data_received))
         {
@@ -256,8 +270,6 @@ impl DataEngine {
                 Some(e.to_string()),
             ));
         }
-
-        true
     }
 
     fn handle_time_range_pipeline_payload(

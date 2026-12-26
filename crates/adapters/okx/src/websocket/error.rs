@@ -20,7 +20,7 @@ use thiserror::Error;
 use tokio_tungstenite::tungstenite;
 
 /// A typed error enumeration for the OKX WebSocket client.
-#[derive(Debug, Clone, Error)]
+#[derive(Clone, Debug, Error)]
 pub enum OKXWsError {
     #[error("Parsing error: {0}")]
     ParsingError(String),
@@ -46,9 +46,6 @@ pub enum OKXWsError {
     OperationTimeout { timeout_ms: u64 },
     #[error("Authentication error: {0}")]
     AuthenticationError(String),
-    /// Wrapping the underlying `HttpClientError` from the network crate.
-    // #[error("Network error: {0}")]
-    // WebSocketClientError(WebSocketClientError),  // TODO: Implement Debug
     /// WebSocket transport error.
     #[error("Tungstenite error: {0}")]
     TungsteniteError(String),

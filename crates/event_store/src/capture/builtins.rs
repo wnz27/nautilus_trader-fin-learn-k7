@@ -828,6 +828,16 @@ fn encode_execution_mass_status(
             }
         }
     }
+
+    for settlement in status.position_settlements() {
+        push_unique_index_key(
+            &mut index_keys,
+            &mut seen,
+            IndexKind::VenueOrderId,
+            settlement.venue_order_id.to_string(),
+        );
+    }
+
     // PositionStatusReport identifiers are not indexable today, see
     // `encode_position_status_report`.
     Ok(EncodedPayload::with_payload_type(
@@ -3223,7 +3233,7 @@ mod tests {
         assert_eq!(decoded, close);
     }
 
-    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
     struct DecodedTimeEventPayload {
         name: String,
         event_id: UUID4,

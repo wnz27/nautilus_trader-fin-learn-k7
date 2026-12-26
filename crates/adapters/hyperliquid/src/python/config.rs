@@ -16,6 +16,7 @@
 //! Python bindings for Hyperliquid configuration.
 
 use nautilus_core::{python::to_pyvalue_err, string::secret::SecretString};
+use nautilus_live::config::InstrumentProviderConfig;
 use nautilus_model::identifiers::AccountId;
 use nautilus_network::websocket::TransportBackend;
 use pyo3::prelude::*;
@@ -25,8 +26,8 @@ use crate::{
     config::{HyperliquidDataClientConfig, HyperliquidExecutionClientConfig},
 };
 
-#[pymethods]
 #[pyo3_stub_gen::derive::gen_stub_pymethods]
+#[pymethods]
 impl HyperliquidDataClientConfig {
     /// Configuration for the Hyperliquid data client.
     ///
@@ -57,6 +58,7 @@ impl HyperliquidDataClientConfig {
         stale_stream_max_targeted_resubscribes = None,
         book_snapshot_timeout_secs = None,
         book_feed = None,
+        instrument_provider = None,
     ))]
     #[expect(clippy::too_many_arguments)]
     fn py_new(
@@ -77,6 +79,7 @@ impl HyperliquidDataClientConfig {
         stale_stream_max_targeted_resubscribes: Option<u32>,
         book_snapshot_timeout_secs: Option<u64>,
         book_feed: Option<String>,
+        instrument_provider: Option<InstrumentProviderConfig>,
     ) -> PyResult<Self> {
         let defaults = Self::default();
         let book_feed = book_feed
@@ -111,6 +114,7 @@ impl HyperliquidDataClientConfig {
             update_instruments_interval_mins: update_instruments_interval_mins
                 .unwrap_or(defaults.update_instruments_interval_mins),
             transport_backend: transport_backend.unwrap_or(defaults.transport_backend),
+            instrument_provider: instrument_provider.unwrap_or_default(),
         })
     }
 
@@ -130,8 +134,8 @@ impl HyperliquidDataClientConfig {
     }
 }
 
-#[pymethods]
 #[pyo3_stub_gen::derive::gen_stub_pymethods]
+#[pymethods]
 impl HyperliquidExecutionClientConfig {
     /// Configuration for the Hyperliquid execution client.
     #[new]
@@ -156,6 +160,7 @@ impl HyperliquidExecutionClientConfig {
         transport_backend = None,
         scheduled_cancel_timeout_secs = None,
         product_types = None,
+        perp_dexes = None,
     ))]
     #[expect(clippy::too_many_arguments)]
     fn py_new(
@@ -179,6 +184,7 @@ impl HyperliquidExecutionClientConfig {
         transport_backend: Option<TransportBackend>,
         scheduled_cancel_timeout_secs: Option<u64>,
         product_types: Option<Vec<crate::common::enums::HyperliquidProductType>>,
+        perp_dexes: Option<Vec<String>>,
     ) -> Self {
         let defaults = Self::default();
         Self {
@@ -206,6 +212,7 @@ impl HyperliquidExecutionClientConfig {
             outcome_settlement_poll_secs: defaults.outcome_settlement_poll_secs,
             scheduled_cancel_timeout_secs,
             product_types: product_types.unwrap_or(defaults.product_types),
+            perp_dexes,
         }
     }
 
@@ -225,6 +232,33 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case::default(None, 30)]
+    #[case::configured(Some(2), 2)]
+    fn test_python_websocket_timeout(#[case] timeout_secs: Option<u64>, #[case] expected: u64) {
+        Python::initialize();
+        Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            if let Some(timeout_secs) = timeout_secs {
+                kwargs.set_item("ws_timeout_secs", timeout_secs).unwrap();
+            }
+
+            let config = py
+                .get_type::<HyperliquidDataClientConfig>()
+                .call((), Some(&kwargs))
+                .unwrap();
+            let getter = config
+                .getattr("ws_timeout_secs")
+                .unwrap()
+                .extract::<u64>()
+                .unwrap();
+            let native_config = config.extract::<HyperliquidDataClientConfig>().unwrap();
+
+            assert_eq!(getter, expected);
+            assert_eq!(native_config.ws_timeout_secs, expected);
+        });
+    }
 
     #[rstest]
     #[case::default(None)]
@@ -254,6 +288,36 @@ mod tests {
 
             assert_eq!(getter, timeout_secs);
             assert_eq!(rust_config.scheduled_cancel_timeout_secs, timeout_secs);
+        });
+    }
+
+    #[rstest]
+    #[case::unrestricted(None)]
+    #[case::default_dex_only(Some(vec![]))]
+    #[case::builder_dex(Some(vec!["xyz".to_string()]))]
+    fn test_python_perp_dexes(#[case] perp_dexes: Option<Vec<String>>) {
+        Python::initialize();
+        Python::attach(|py| {
+            let kwargs = PyDict::new(py);
+            if let Some(dexes) = &perp_dexes {
+                kwargs.set_item("perp_dexes", dexes).unwrap();
+            }
+
+            let config = py
+                .get_type::<HyperliquidExecutionClientConfig>()
+                .call((), Some(&kwargs))
+                .unwrap();
+            let getter = config
+                .getattr("perp_dexes")
+                .unwrap()
+                .extract::<Option<Vec<String>>>()
+                .unwrap();
+            let rust_config = config
+                .extract::<PyRef<HyperliquidExecutionClientConfig>>()
+                .unwrap();
+
+            assert_eq!(getter, perp_dexes);
+            assert_eq!(rust_config.perp_dexes, perp_dexes);
         });
     }
 }

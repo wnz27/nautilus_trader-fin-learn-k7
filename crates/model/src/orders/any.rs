@@ -16,16 +16,24 @@
 use std::fmt::Display;
 
 use enum_dispatch::enum_dispatch;
+use nautilus_core::{UUID4, UnixNanos};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{
-    Order, OrderCore, OrderError, limit::LimitOrder, limit_if_touched::LimitIfTouchedOrder,
-    market::MarketOrder, market_if_touched::MarketIfTouchedOrder,
-    market_to_limit::MarketToLimitOrder, stop_limit::StopLimitOrder, stop_market::StopMarketOrder,
+    FillTotals, Order, OrderCore, OrderError, limit::LimitOrder,
+    limit_if_touched::LimitIfTouchedOrder, market::MarketOrder,
+    market_if_touched::MarketIfTouchedOrder, market_to_limit::MarketToLimitOrder,
+    stop_limit::StopLimitOrder, stop_market::StopMarketOrder,
     trailing_stop_limit::TrailingStopLimitOrder, trailing_stop_market::TrailingStopMarketOrder,
 };
-use crate::{events::OrderEventAny, identifiers::OrderListId, types::Price};
+use crate::{
+    enums::{LiquiditySide, OrderStatus},
+    events::OrderEventAny,
+    identifiers::OrderListId,
+    types::{Price, Quantity},
+};
 
 /// Error returned when [`OrderAny::from_events`] cannot replay order events.
 #[derive(Debug, Error)]
@@ -108,13 +116,59 @@ impl OrderAny {
     #[must_use]
     pub fn init_event(&self) -> &crate::events::OrderInitialized {
         match self
-            .events()
+            .events_ref()
             .first()
             .expect("Order invariant violated: no events")
         {
             OrderEventAny::Initialized(init) => init,
             _ => panic!("Order invariant violated: first event must be OrderInitialized"),
         }
+    }
+
+    /// Borrows the order events in application order.
+    #[must_use]
+    pub fn events_ref(&self) -> &[OrderEventAny] {
+        self.core().events()
+    }
+
+    /// Returns the quantity and average price of trades executed at or before `ts`.
+    ///
+    /// Uses the latest price and void corrections for each trade.
+    #[must_use]
+    pub fn fill_totals_through(&self, ts: UnixNanos) -> (Quantity, Option<Decimal>) {
+        if !self
+            .events_ref()
+            .iter()
+            .any(|event| matches!(event, OrderEventAny::Filled(fill) if fill.ts_event > ts))
+        {
+            return (self.filled_qty(), self.avg_px());
+        }
+
+        let mut quantity = Quantity::zero(self.quantity().precision);
+        let mut totals = FillTotals::default();
+
+        for (ts_event, qty, price) in self.core().effective_fills() {
+            if ts_event <= ts {
+                quantity = quantity.saturating_add(qty);
+                totals.add(qty.as_decimal(), price);
+            }
+        }
+
+        (quantity, totals.average())
+    }
+
+    /// Returns the liquidity side for simulated matching, falling back to the order's recorded side.
+    #[must_use]
+    pub fn matching_liquidity_side(&self) -> Option<LiquiditySide> {
+        let core = self.core();
+        core.matching_liquidity_side.or(core.liquidity_side)
+    }
+
+    /// Sets the in-memory liquidity side for simulated matching.
+    ///
+    /// A new fill or a fill void clears the override.
+    pub fn set_matching_liquidity_side(&mut self, liquidity_side: LiquiditySide) {
+        self.core_mut().matching_liquidity_side = Some(liquidity_side);
     }
 
     /// Returns whether standalone venue fills determine this synthetic order's quantity.
@@ -133,17 +187,7 @@ impl OrderAny {
     ///
     /// Panics if the order has no events or its first event is not `OrderInitialized`.
     pub fn set_order_list_id(&mut self, id: OrderListId) {
-        let order: &mut OrderCore = match self {
-            Self::Limit(order) => order,
-            Self::LimitIfTouched(order) => order,
-            Self::Market(order) => order,
-            Self::MarketIfTouched(order) => order,
-            Self::MarketToLimit(order) => order,
-            Self::StopLimit(order) => order,
-            Self::StopMarket(order) => order,
-            Self::TrailingStopLimit(order) => order,
-            Self::TrailingStopMarket(order) => order,
-        };
+        let order = self.core_mut();
         let init = match order
             .events
             .first_mut()
@@ -156,6 +200,79 @@ impl OrderAny {
         order.order_list_id = Some(id);
         init.order_list_id = Some(id);
     }
+
+    /// Returns the maximum fill quantity permitted by the confirmed quantity and any pending
+    /// modification requests.
+    #[must_use]
+    pub fn pending_fill_quantity_limit(&self) -> Quantity {
+        self.core().pending_fill_quantity_limit()
+    }
+
+    /// Normalizes a requested modification quantity for [`crate::events::OrderPendingUpdate`],
+    /// keeping it when it differs from the confirmed quantity or when another update command is
+    /// already pending.
+    #[must_use]
+    pub fn pending_update_quantity(&self, quantity: Option<Quantity>) -> Option<Quantity> {
+        quantity.filter(|&qty| qty != self.quantity() || self.has_pending_update_command())
+    }
+
+    /// Returns the pending update command IDs resolved by an uncorrelated update to `quantity`,
+    /// preserving `None` entries for pending updates recorded without a causation ID.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn resolved_pending_update_command_ids(&self, quantity: Quantity) -> Vec<Option<UUID4>> {
+        self.core().resolved_pending_update_command_ids(quantity)
+    }
+
+    /// Returns the causation ID of the oldest pending update command, if recorded.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn oldest_pending_update_command_id(&self) -> Option<UUID4> {
+        self.core().oldest_pending_update_command_id()
+    }
+
+    /// Returns the causation IDs of pending commands currently tracked on the order,
+    /// optionally filtered by command status.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn pending_command_ids(&self, status: Option<OrderStatus>) -> Vec<UUID4> {
+        self.core().pending_command_ids(status)
+    }
+
+    /// Returns whether any timed-out or superseded quantity upsizes remain awaiting a venue outcome.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_pending_quantity_upsizes(&self) -> bool {
+        self.core().has_pending_quantity_upsizes()
+    }
+
+    fn core(&self) -> &OrderCore {
+        match self {
+            Self::Limit(order) => order,
+            Self::LimitIfTouched(order) => order,
+            Self::Market(order) => order,
+            Self::MarketIfTouched(order) => order,
+            Self::MarketToLimit(order) => order,
+            Self::StopLimit(order) => order,
+            Self::StopMarket(order) => order,
+            Self::TrailingStopLimit(order) => order,
+            Self::TrailingStopMarket(order) => order,
+        }
+    }
+
+    fn core_mut(&mut self) -> &mut OrderCore {
+        match self {
+            Self::Limit(order) => order,
+            Self::LimitIfTouched(order) => order,
+            Self::Market(order) => order,
+            Self::MarketIfTouched(order) => order,
+            Self::MarketToLimit(order) => order,
+            Self::StopLimit(order) => order,
+            Self::StopMarket(order) => order,
+            Self::TrailingStopLimit(order) => order,
+            Self::TrailingStopMarket(order) => order,
+        }
+    }
 }
 
 impl PartialEq for OrderAny {
@@ -164,7 +281,6 @@ impl PartialEq for OrderAny {
     }
 }
 
-// TODO: fix equality
 impl Eq for OrderAny {}
 
 impl Display for OrderAny {
@@ -293,7 +409,6 @@ impl PassiveOrderAny {
     }
 }
 
-// TODO: Derive equality
 impl PartialEq for PassiveOrderAny {
     fn eq(&self, rhs: &Self) -> bool {
         match self {
@@ -374,7 +489,6 @@ impl StopOrderAny {
     }
 }
 
-// TODO: Derive equality
 impl PartialEq for StopOrderAny {
     fn eq(&self, rhs: &Self) -> bool {
         match self {
@@ -401,10 +515,33 @@ mod tests {
         events::{
             OrderEventAny, OrderInitialized, OrderUpdated, order::spec::OrderInitializedSpec,
         },
-        identifiers::{ClientOrderId, InstrumentId, StrategyId},
-        orders::{OrderError, builder::OrderTestBuilder},
+        identifiers::{AccountId, ClientOrderId, InstrumentId, StrategyId},
+        orders::{OrderError, builder::OrderTestBuilder, stubs::TestOrderEventStubs},
         types::{Price, Quantity},
     };
+
+    #[rstest]
+    fn test_matching_liquidity_side_survives_clone_and_is_omitted_from_serialization() {
+        let mut order = OrderTestBuilder::new(OrderType::Limit)
+            .instrument_id(InstrumentId::from("BTC-USDT.BINANCE"))
+            .quantity(Quantity::from(10))
+            .price(Price::from("99.00"))
+            .build();
+        let before = serde_json::to_value(&order).unwrap();
+        order.set_matching_liquidity_side(LiquiditySide::Maker);
+
+        let clone = order.clone();
+        let result = serde_json::to_value(&order).unwrap();
+        let decoded: OrderAny = serde_json::from_value(result.clone()).unwrap();
+
+        assert_eq!(clone.matching_liquidity_side(), Some(LiquiditySide::Maker));
+        assert_eq!(order.liquidity_side(), Some(LiquiditySide::NoLiquiditySide));
+        assert_eq!(result, before);
+        assert_eq!(
+            decoded.matching_liquidity_side(),
+            Some(LiquiditySide::NoLiquiditySide)
+        );
+    }
 
     #[rstest]
     #[should_panic(expected = "Order invariant violated: first event must be OrderInitialized")]
@@ -456,15 +593,18 @@ mod tests {
             .build();
 
         // Create a vector of events
-        let events = vec![OrderEventAny::Initialized(init_event.clone())];
+        let initialized = OrderEventAny::Initialized(init_event.clone());
 
         // Create OrderAny from events
-        let order = OrderAny::from_events(events).unwrap();
+        let mut order = OrderAny::from_events(vec![initialized.clone()]).unwrap();
+        let submitted = TestOrderEventStubs::submitted(&order, AccountId::from("BINANCE-007"));
+        order.apply(submitted.clone()).unwrap();
 
         // Verify the order was created properly
         assert_eq!(order.order_type(), OrderType::Market);
         assert_eq!(order.instrument_id(), init_event.instrument_id);
         assert_eq!(order.quantity(), init_event.quantity);
+        assert_eq!(order.events_ref(), &[initialized, submitted]);
     }
 
     #[rstest]
@@ -496,6 +636,7 @@ mod tests {
             persisted_events,
             vec![OrderEventAny::Initialized(expected_init.clone())]
         );
+        assert_eq!(order.events_ref(), persisted_events.as_slice());
 
         let replayed = OrderAny::from_events(persisted_events).unwrap();
         assert_eq!(replayed.order_list_id(), Some(order_list_id));
@@ -555,6 +696,7 @@ mod tests {
             OrderAny::TrailingStopLimit(order) => order,
             OrderAny::TrailingStopMarket(order) => order,
         };
+
         assert!(std::ptr::eq(concrete.last_event(), expected));
     }
 
@@ -568,8 +710,11 @@ mod tests {
     #[case::stop_market(OrderType::StopMarket)]
     #[case::trailing_stop_limit(OrderType::TrailingStopLimit)]
     #[case::trailing_stop_market(OrderType::TrailingStopMarket)]
-    fn test_last_event_borrows_latest_native_event(#[case] order_type: OrderType) {
+    fn test_order_event_accessors_preserve_initial_and_latest_events(
+        #[case] order_type: OrderType,
+    ) {
         let mut order = order_for_list_id_test(order_type);
+        let initialized = order.init_event().clone();
         assert_last_event_views(&order);
 
         let denied = crate::events::OrderDenied::new(
@@ -582,8 +727,10 @@ mod tests {
             UnixNanos::from(1),
             UnixNanos::from(1),
         );
+
         order.apply(OrderEventAny::Denied(denied)).unwrap();
         assert_last_event_views(&order);
+        assert_eq!(order.init_event(), &initialized);
     }
 
     #[rstest]
@@ -610,6 +757,7 @@ mod tests {
             OrderAny::TrailingStopLimit(order) => order,
             OrderAny::TrailingStopMarket(order) => order,
         };
+
         core.events.clear();
 
         let _ = Order::last_event(&order);
@@ -666,6 +814,7 @@ mod tests {
             }
             _ => panic!("expected InvalidInitialization, was {err:?}"),
         }
+
         assert_eq!(
             err.to_string(),
             "Invalid `OrderInitialized` event: `price` is required for `LimitOrder` initialization",
@@ -986,6 +1135,7 @@ mod tests {
             }
             _ => panic!("expected ApplyFailed, was {err:?}"),
         }
+
         assert_eq!(err.to_string(), "Order was already initialized");
     }
 

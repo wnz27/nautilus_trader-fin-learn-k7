@@ -215,11 +215,15 @@ With the `streaming` feature enabled, register catalogs through `LiveNodeConfig.
 `DataCatalogConfig` entries. Historical requests read available catalog intervals and request missing
 intervals from the data client.
 
+For historical requests routed by catalog coverage, such as quote, trade, and bar requests, set
+`params={"skip_catalog_data": True}` to skip catalog coverage checks and reads. The data client
+receives the full time window.
+
 Quote and trade requests with an explicit `params["schema"]` bypass catalog reads and write-back.
 Source schemas can change sampling or trade IDs, but catalog keys do not distinguish them.
 
 Set `params={"update_catalog": True}` to write successful source responses back to the catalog.
-Use `"catalog_name"` to select a registered catalog explicitly.
+You can combine it with `skip_catalog_data`. Use `"catalog_name"` to select a registered catalog.
 
 Write-back requires a client that reports completion explicitly, such as Databento, OKX, or a Python adapter.
 OKX reports completion only for instrument requests whose fetches and parsing all succeeded, and for bar, trade, and
@@ -240,6 +244,14 @@ Write-back applies these coverage rules:
 Catalog write failures and batches outside the request fail the request without discarding the
 returned data.
 
+### Parquet read limits
+
+Instrument queries without SQL filters, migration, and verification of existing deletion targets
+load individual Parquet files into memory. These reads accept up to 256 MiB of stored data and
+512 MiB of decoded Arrow array data per file. Reads for schema or timestamp statistics fetch only
+the footer and accept up to 16 MiB of footer metadata. These reads require HTTP and WebDAV servers
+to support byte ranges.
+
 ## `BacktestDataConfig`: backtest data
 
 `BacktestDataConfig` defines the catalog data that a `BacktestNode` loads for one run.
@@ -254,8 +266,9 @@ returned data.
 - One of `instrument_id`, `instrument_ids`, or `bar_types` is required.
 - `start_time` and `end_time` are optional UNIX nanosecond bounds.
 - `filter_expr` is an optional DataFusion SQL predicate.
-- For bars, `bar_spec` combines with the instrument ID to select an `EXTERNAL` bar type. Explicit
-  `bar_types` can select internal, external, or composite bars.
+- For bars, a nonempty `bar_types` list takes precedence over `instrument_id` and `instrument_ids`
+  for venue validation, instrument setup, and replay. It can select internal, external, or composite bars.
+  Otherwise, `bar_spec` combines with each selected instrument ID to select its `EXTERNAL` bar type.
 - `optimize_file_loading` registers whole directories when possible.
 - `batch_deltas` (default `True`) replays `OrderBookDelta` data as `OrderBookDeltas` batches closed
   by `F_LAST`. See [order book delta replay](../backtesting/apis-and-runs.md#order-book-delta-replay).
@@ -393,7 +406,9 @@ run_config = BacktestRunConfig(
 When a backtest runs, the `BacktestNode` processes each `BacktestDataConfig`:
 
 1. Create a `ParquetDataCatalog` from the configuration.
-1. Load the required instrument definitions while building the engine.
+1. Load instrument definitions while building the engine. See
+   [Instrument definition replay](../backtesting/apis-and-runs.md#instrument-definition-replay)
+   for how the node selects the starting definition.
 1. Build and run a DataFusion query from the configuration fields.
 1. Sort merged data by `ts_init` and add it to the backtest engine.
 
@@ -431,8 +446,8 @@ All of these query methods use UNIX nanosecond time bounds and accept a DataFusi
 
 :::warning[Time-zone database mismatch]
 With the current `Cargo.lock`, DataFusion SQL temporal functions resolve named time zones with the
-transitive `chrono-tz` 0.10.4 database (IANA 2025b). Rust core time-zone operations use Jiff 0.2.38
-with its bundled IANA 2026e database. Zone results can differ when zone rules change or historical
+transitive `chrono-tz` 0.10.4 database (IANA 2025b). Rust core time-zone operations use Jiff 0.2.46
+with its bundled IANA 2026f database. Zone results can differ when zone rules change or historical
 data is corrected after 2025b until DataFusion migrates.
 
 Maintain the `chrono` and `chrono-tz` unmaintained advisory exceptions in `.cargo/audit.toml` and
@@ -507,6 +522,15 @@ validation, earlier directories stay consolidated and later ones are not process
 full span as covered, including gaps. Instrument snapshots can contain gaps, so a strict catalog-wide
 call can stop at an instrument directory.
 
+When these methods merge Parquet files directly, each directory merge accepts up to 256 MiB of
+stored source data and 512 MiB of decoded Arrow array data. Sorting and deduplication reserve
+space for estimated copies and check the resulting arrays before publishing. The combined file can store up to
+256 MiB, including up to 16 MiB of footer metadata. Its `.consolidation.json` marker can store up
+to 8 MiB. If a merge exceeds a limit, it fails before replacing files in that directory. Pass
+narrower `start` and `end` bounds and repeat for the remaining range.
+
+Consolidation verifies source identity before it publishes the combined file. The storage backend
+must return matching metadata, including a strong ETag or an object version, for HEAD and GET.
 Consolidation writes the combined file before deleting its source files. If source deletion fails,
 queries use the combined file and exclude its superseded sources, so the error does not duplicate data.
 Catalog writes, deletions, and renames finish pending cleanup before changing files.
@@ -635,3 +659,6 @@ configuration, query visibility, and recovery.
 
 `StreamingFeatherWriter` stays available for direct staging. Its completed sessions can be converted manually
 with `ParquetDataCatalog.convert_stream_to_data()`.
+
+Run replay, conversion, and promotion accept up to 256 MiB of stored data and 512 MiB of decoded
+Arrow buffers per Feather file.

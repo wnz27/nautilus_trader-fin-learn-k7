@@ -27,7 +27,7 @@ use nautilus_model::{
     identifiers::{InstrumentId, OptionSeriesId, Venue},
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SubscriptionKey {
     Data(DataType),
     Instrument(InstrumentId),
@@ -101,7 +101,7 @@ impl SubscriptionKey {
 }
 
 #[cfg(feature = "defi")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum DefiSubscriptionKey {
     Blocks(Blockchain),
     Pool(InstrumentId),
@@ -139,6 +139,12 @@ where
 {
     pub(crate) fn contains(&self, key: &K) -> bool {
         self.entries.contains_key(key)
+    }
+
+    pub(crate) fn contains_acquisition(&self, key: &K, acquisition_id: UUID4) -> bool {
+        self.entries
+            .get(key)
+            .is_some_and(|entry| entry.acquisitions.contains(&acquisition_id))
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&K, &ActiveSubscription<T>)> {

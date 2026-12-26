@@ -17,7 +17,17 @@
 #[cfg(feature = "redis")]
 #[cfg(target_os = "linux")] // Databases only tested and supported on Linux
 mod serial_tests {
-    use std::{cell::RefCell, rc::Rc, str::FromStr, sync::OnceLock, time::Duration};
+    use std::{
+        cell::RefCell,
+        ops::ControlFlow,
+        rc::Rc,
+        str::FromStr,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use ahash::AHashMap;
     use bytes::Bytes;
@@ -27,7 +37,7 @@ mod serial_tests {
         clients::ExecutionClient,
         clock::VirtualClock,
         enums::SerializationEncoding,
-        live::runner::replace_exec_event_sender,
+        live::{get_runtime, runner::replace_exec_event_sender},
         messages::{ExecutionEvent, execution::SubmitOrder},
         msgbus::{self, switchboard::get_instrument_status_topic},
         testing::wait_until_async,
@@ -87,8 +97,13 @@ mod serial_tests {
     use redis::AsyncCommands;
     use rstest::rstest;
     use rust_decimal::Decimal;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, TcpStream},
+    };
 
     use crate::{
+        order_list_restart::check_order_lists_restored_with_unused_ids,
         position_flip::populate_flip_cache,
         position_reopen::{ReplayMode, check_netting_position_reopen},
     };
@@ -289,20 +304,29 @@ mod serial_tests {
 
         let mut reader = connect_redis_cache_adapter().await.unwrap();
         let cache = reader.load_all().await.unwrap();
+        let loaded_instrument = reader.load_instrument_sync(&instrument.id()).unwrap();
         let trader_key = &reader.database.trader_key;
         let order_key = format!("{trader_key}:orders:{}", order.client_order_id());
-        let wrong_key = format!("{trader_key}:orders:desk:O-2");
+        let wrong_id = ClientOrderId::new("desk:O-2");
+        let wrong_key = format!("{trader_key}:orders:{wrong_id}");
         let mut con = reader.database.con.clone();
         con.rename::<_, _, ()>(&order_key, &wrong_key)
             .await
             .unwrap();
-        let mismatch = reader.load_orders().await.unwrap_err();
+        let single_mismatch = reader.load_order(&wrong_id).await.unwrap_err();
+        let bulk_mismatch = reader.load_orders().await.unwrap_err();
         con.del::<_, ()>(&wrong_key).await.unwrap();
         reader.close().unwrap();
 
+        let expected_error = format!(
+            "Redis cache key '{wrong_key}' does not match the record ID '{}'",
+            order.client_order_id(),
+        );
+        assert_eq!(single_mismatch.root_cause().to_string(), expected_error);
+        assert_eq!(bulk_mismatch.root_cause().to_string(), expected_error);
         assert_eq!(
-            mismatch.to_string(),
-            format!("Redis cache key '{wrong_key}' does not match the record ID")
+            serde_json::to_value(loaded_instrument.unwrap()).unwrap(),
+            serde_json::to_value(&instrument).unwrap(),
         );
         assert_eq!(cache.synthetics.len(), 1);
         assert_eq!(cache.accounts.len(), 1);
@@ -1853,6 +1877,45 @@ mod serial_tests {
 
     #[rstest]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_order_lists_survive_cache_restart(
+        #[values(SerializationEncoding::Json, SerializationEncoding::MsgPack)]
+        encoding: SerializationEncoding,
+    ) {
+        let _guard = redis_test_mutex().lock().await;
+        let trader_id = TraderId::from(format!("lists-{}", UUID4::new()));
+
+        let config = CacheConfig {
+            encoding,
+            ..Default::default()
+        };
+
+        let database_config = redis_cache_config();
+        let database = RedisCacheDatabase::new(
+            trader_id,
+            UUID4::new(),
+            config.clone(),
+            database_config.clone(),
+        )
+        .await
+        .unwrap();
+        let trader_key = database.trader_key.clone();
+        let mut conn = database.con.clone();
+        let adapter = Box::new(RedisCacheDatabaseAdapter { database });
+        let mut restarted = Box::pin(check_order_lists_restored_with_unused_ids(
+            adapter,
+            &database_config,
+            config,
+            trader_id,
+        ))
+        .await;
+        restarted.close().unwrap();
+
+        let keys: Vec<String> = conn.keys(format!("{trader_key}:*")).await.unwrap();
+        let _: usize = conn.del(keys).await.unwrap();
+    }
+
+    #[rstest]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_netting_position_reopen_survives_cache_restart(
         #[values(SerializationEncoding::Json, SerializationEncoding::MsgPack)]
         encoding: SerializationEncoding,
@@ -2420,15 +2483,21 @@ mod serial_tests {
         let mut keys: Vec<String> = connection.keys(namespace).await.unwrap();
         keys.sort_unstable();
 
-        let mut expected_keys = [
+        let mut expected_keys = vec![
             physical_key.clone(),
             format!(
                 "{}:accounts:{}",
                 restarted.database.trader_key, other_account.account_id
             ),
         ];
+        expected_keys.extend(
+            other_account
+                .currencies()
+                .map(|currency| format!("{}:currencies:{currency}", restarted.database.trader_key)),
+        );
 
         expected_keys.sort_unstable();
+        expected_keys.dedup();
         assert_eq!(keys, expected_keys);
         let stored: Vec<Bytes> = connection.lrange(&physical_key, 0, -1).await.unwrap();
         assert_eq!(stored.len(), 2);
@@ -2591,7 +2660,7 @@ mod serial_tests {
             .arg(format!(">{password}"))
             .arg(format!("~{trader_key}:*"))
             .arg(&[
-                "+info", "+lrange", "+rpush", "+rpushx", "+del", "+multi", "+exec",
+                "+info", "+lrange", "+rpush", "+rpushx", "+set", "+del", "+multi", "+exec",
             ])
             .exec_async(&mut con)
             .await
@@ -2631,8 +2700,8 @@ mod serial_tests {
         assert_eq!(removed, 1);
         assert_eq!(restored.balances(), account.balances());
         assert_eq!(restored.events(), vec![next]);
-        let key = format!("{trader_key}:accounts:{}", account.id());
-        con.del::<_, ()>(&key).await.unwrap();
+        let keys: Vec<String> = con.keys(format!("{trader_key}:*")).await.unwrap();
+        con.del::<_, ()>(keys).await.unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2650,20 +2719,21 @@ mod serial_tests {
         clear_test_trader(&adapter).await;
     }
 
+    #[rstest]
+    #[case::ordinary("REDISACCT", false)]
+    #[case::delayed("REDISACCT2", true)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn test_account_event_purge_resolves_unregistered_persisted_currency() {
+    async fn test_account_event_purge_resolves_unregistered_persisted_currency(
+        #[case] code: &str,
+        #[case] delay: bool,
+    ) {
         let _guard = redis_test_mutex().lock().await;
         let trader_id = TraderId::from(format!("ACCOUNT-CURRENCY-{}", UUID4::new()));
         let mut adapter = connect_account_event_test(trader_id, SerializationEncoding::Json).await;
 
-        let currency = Currency::new(
-            "REDISACCT",
-            6,
-            0,
-            "Test account currency",
-            CurrencyType::Crypto,
-        );
+        let currency = Currency::new(code, 6, 0, "Test account currency", CurrencyType::Crypto);
 
+        adapter.add_currency(&Currency::BTC()).unwrap();
         adapter.add_currency(&currency).unwrap();
         let mut first = cash_account_state_multi();
         let mut next = first.clone();
@@ -2678,14 +2748,37 @@ mod serial_tests {
         account.apply(next.clone()).unwrap();
         adapter.update_account(&account).unwrap();
         adapter.close().unwrap();
-        assert_eq!(Currency::try_from_str("REDISACCT"), None);
+        assert_eq!(Currency::try_from_str(code), None);
 
-        let mut adapter = connect_account_event_test(trader_id, SerializationEncoding::Json).await;
+        let redis_config = if delay {
+            redis_with_delayed_commands(&[b"SCAN\r\n", b"MGET\r\n"], Duration::from_secs(3))
+                .await
+                .1
+        } else {
+            redis_cache_config()
+        };
+
+        let config = CacheConfig {
+            bulk_read_batch_size: Some(1),
+            ..Default::default()
+        };
+
+        let database = RedisCacheDatabase::new(trader_id, UUID4::new(), config, redis_config)
+            .await
+            .unwrap();
+        let mut compactor = RedisCacheDatabaseAdapter { database };
+
         let now = UnixNanos::from(u64::MAX);
-        adapter
+        compactor
             .purge_account_events(&account.id(), &[], now, 0)
             .unwrap();
-        adapter.close().unwrap();
+
+        let close = get_runtime().spawn(async move { compactor.close() });
+        tokio::time::timeout(Duration::from_secs(20), close)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         account.purge_account_events(now, 0);
 
         let key = format!("accounts:{}", account.id());
@@ -3155,47 +3248,449 @@ mod serial_tests {
         );
     }
 
-    /// Tests that pending buffered data is drained when close is called.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn test_buffer_drains_on_close() {
         let _guard = redis_test_mutex().lock().await;
-        let trader_id = TraderId::from("test-trader");
+        let trader_id = TraderId::from(format!("CLOSE-{}", UUID4::new()));
         let instance_id = UUID4::new();
 
         let config = CacheConfig {
-            buffer_interval_ms: Some(10000),
+            buffer_interval_ms: Some(60_000),
             ..Default::default()
         };
 
-        let mut database =
+        let database =
             RedisCacheDatabase::new(trader_id, instance_id, config, redis_cache_config())
                 .await
                 .expect("Failed to create database");
-        database.flushdb().await;
-
-        let trader_key = database.trader_key.clone();
+        let mut adapter = RedisCacheDatabaseAdapter { database };
         let test_key = "general:close_test";
-        let expected_key = format!("{trader_key}:{test_key}");
+        let redis_key = format!("{}:{test_key}", adapter.database.trader_key);
+        let payload = Bytes::from_static(b"test_data");
 
-        database
-            .insert(test_key.to_string(), Some(vec![Bytes::from("test_data")]))
+        adapter
+            .database
+            .insert(test_key.to_string(), Some(vec![payload.clone()]))
             .unwrap();
 
-        // Data should NOT be in Redis yet (buffer interval is 10 seconds)
-        let mut conn = database.con.clone();
-        let exists_before: bool = conn.exists(&expected_key).await.unwrap();
-        assert!(
-            !exists_before,
-            "Data should be buffered, not yet flushed to Redis"
-        );
+        let mut conn = adapter.database.con.clone();
+        let before: Option<Vec<u8>> = conn.get(&redis_key).await.unwrap();
 
-        database.close();
+        let close = get_runtime().spawn(async move {
+            adapter.close().unwrap();
+            adapter.close().unwrap();
+            adapter
+        });
 
-        let exists_after: bool = conn.exists(&expected_key).await.unwrap();
-        assert!(
-            exists_after,
-            "Data should be flushed to Redis when close is called"
+        let mut adapter = tokio::time::timeout(Duration::from_secs(10), close)
+            .await
+            .unwrap()
+            .unwrap();
+        let after = adapter.database.read(test_key).await.unwrap();
+        let removed: usize = conn.del(&redis_key).await.unwrap();
+
+        assert_eq!(before, None);
+        assert_eq!(after, vec![payload]);
+        assert_eq!(removed, 1);
+    }
+
+    #[rstest]
+    #[case::healthy(false)]
+    #[case::partial_transaction(true)]
+    #[tokio::test]
+    async fn test_close_drains_while_redis_writes_make_progress(#[case] partial: bool) {
+        let _guard = redis_test_mutex().lock().await;
+        let id = UUID4::new();
+        let trader_id = TraderId::from(format!("CLOSE-{id}"));
+        let (mut admin, config) =
+            redis_with_delayed_commands(&[b"EXEC\r\n"], Duration::from_secs(2)).await;
+
+        let database = RedisCacheDatabase::new(trader_id, id, CacheConfig::default(), config)
+            .await
+            .unwrap();
+        let mut adapter = RedisCacheDatabaseAdapter { database };
+        let trader_key = adapter.database.trader_key.clone();
+        let source_key = format!("{trader_key}:index:positions_replay_source");
+
+        if partial {
+            admin
+                .set::<_, _, ()>(&source_key, "not a hash")
+                .await
+                .unwrap();
+        }
+
+        let positions = ["P-1", "P-2", "P-3"];
+        let payloads =
+            positions.map(|id| Bytes::from(format!(r#"{{"replay_state":{{"id":"{id}"}}}}"#)));
+        for (id, payload) in positions.iter().zip(&payloads) {
+            adapter
+                .database
+                .insert(
+                    format!("snapshots:positions:{id}"),
+                    Some(vec![payload.clone()]),
+                )
+                .unwrap();
+        }
+
+        let close = get_runtime().spawn(async move { adapter.close() });
+        let outcome = tokio::time::timeout(Duration::from_secs(15), close)
+            .await
+            .unwrap()
+            .unwrap();
+        let keys = positions.map(|id| format!("{trader_key}:snapshots:positions:{id}"));
+        let mut snapshots = Vec::new();
+
+        for key in &keys {
+            let stored: Vec<Bytes> = admin.lrange(key, 0, -1).await.unwrap();
+            snapshots.push(stored);
+        }
+
+        let _: () = admin.del((&keys, &source_key)).await.unwrap();
+
+        if partial {
+            let error = outcome.unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Redis cache writer failed to persist pending writes"
+            );
+            let error = error.downcast::<redis::RedisError>().unwrap();
+            assert_eq!(error.code(), Some("WRONGTYPE"));
+        } else {
+            outcome.unwrap();
+        }
+
+        assert_eq!(snapshots, payloads.map(|payload| vec![payload]));
+    }
+
+    #[tokio::test]
+    async fn test_close_drains_after_a_slow_redis_read_for_an_account_write() {
+        let _guard = redis_test_mutex().lock().await;
+        let id = UUID4::new();
+        let trader_id = TraderId::from(format!("CLOSE-{id}"));
+        let (mut admin, config) =
+            redis_with_delayed_commands(&[b"LRANGE\r\n", b"RPUSH\r\n"], Duration::from_secs(3))
+                .await;
+
+        let cache_config = CacheConfig {
+            timestamps_as_iso8601: true,
+            ..Default::default()
+        };
+
+        let database = RedisCacheDatabase::new(trader_id, id, cache_config, config)
+            .await
+            .unwrap();
+        let mut adapter = RedisCacheDatabaseAdapter { database };
+        let event = cash_account_state_multi();
+        let trader_key = adapter.database.trader_key.clone();
+        let key = format!("{trader_key}:accounts:{}", event.account_id);
+        let payload =
+            DatabaseQueries::serialize_payload(SerializationEncoding::Json, &event).unwrap();
+        adapter.add_account(&AccountAny::from(event)).unwrap();
+        let close = get_runtime().spawn(async move { adapter.close() });
+        let outcome = tokio::time::timeout(Duration::from_secs(15), close)
+            .await
+            .unwrap()
+            .unwrap();
+        let stored: Vec<Bytes> = admin.lrange(&key, 0, -1).await.unwrap();
+
+        outcome.unwrap();
+        let keys: Vec<String> = admin.keys(format!("{trader_key}:*")).await.unwrap();
+        let _: () = admin.del(keys).await.unwrap();
+        assert_eq!(stored, [Bytes::from(payload)]);
+    }
+
+    async fn redis_with_delayed_commands(
+        commands: &'static [&'static [u8]],
+        delay: Duration,
+    ) -> (redis::aio::ConnectionManager, RedisCacheConfig) {
+        redis_proxy(move |line| ControlFlow::Continue(commands.contains(&line).then_some(delay)))
+            .await
+    }
+
+    /// Proxies Redis and drops the connection at each of the first `count` request lines that
+    /// contain `needle`, counting the connections dropped.
+    async fn redis_dropping_connections_at(
+        needle: String,
+        count: usize,
+    ) -> (
+        redis::aio::ConnectionManager,
+        RedisCacheConfig,
+        Arc<AtomicUsize>,
+    ) {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let (admin, config) = redis_proxy({
+            let dropped = Arc::clone(&dropped);
+            move |line| {
+                let matches = line
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_bytes());
+
+                if matches && dropped.load(Ordering::SeqCst) < count {
+                    dropped.fetch_add(1, Ordering::SeqCst);
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(None)
+                }
+            }
+        })
+        .await;
+
+        // The default retries let the connection recover
+        let config = RedisCacheConfig {
+            number_of_retries: RedisCacheConfig::default().number_of_retries,
+            ..config
+        };
+
+        (admin, config, dropped)
+    }
+
+    /// Proxies Redis, passing each request line to `on_line`, which can delay it or drop its
+    /// connection.
+    async fn redis_proxy(
+        on_line: impl Fn(&[u8]) -> ControlFlow<(), Option<Duration>> + Send + Sync + 'static,
+    ) -> (redis::aio::ConnectionManager, RedisCacheConfig) {
+        let on_line = Arc::new(on_line);
+        let config = redis_cache_config();
+        let admin = create_redis_connection("cache-proxy-test", &config)
+            .await
+            .unwrap();
+        let port = config.port.unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let (request, mut client) = client.into_split();
+                let (mut response, mut server) = server.into_split();
+                let on_line = Arc::clone(&on_line);
+
+                tokio::spawn(async move {
+                    let forward_requests = async {
+                        let mut request = BufReader::new(request);
+                        let mut line = Vec::new();
+                        while request.read_until(b'\n', &mut line).await? != 0 {
+                            match on_line(&line) {
+                                ControlFlow::Break(()) => break,
+                                ControlFlow::Continue(None) => {}
+                                ControlFlow::Continue(Some(delay)) => {
+                                    tokio::time::sleep(delay).await;
+                                }
+                            }
+
+                            server.write_all(&line).await?;
+                            line.clear();
+                        }
+
+                        Ok::<_, std::io::Error>(())
+                    };
+
+                    tokio::select! {
+                        _ = tokio::io::copy(&mut response, &mut client) => {}
+                        _ = forward_requests => {}
+                    }
+                });
+            }
+        });
+
+        let config = RedisCacheConfig {
+            host: Some("127.0.0.1".to_string()),
+            port: Some(proxy_port),
+            ..config
+        };
+
+        (admin, config)
+    }
+
+    #[rstest]
+    #[case::command_error(false)]
+    #[case::exec_rejected(true)]
+    #[tokio::test]
+    async fn test_close_reports_failed_final_redis_batch(#[case] deny_exec: bool) {
+        let _guard = redis_test_mutex().lock().await;
+        let id = UUID4::new();
+        let trader_id = TraderId::from(format!("CLOSE-{id}"));
+        let username = format!("cache-close-{id}");
+        let password = UUID4::new().to_string();
+        let redis_config = redis_cache_config();
+        let mut admin = create_redis_connection("cache-close-error-test", &redis_config)
+            .await
+            .unwrap();
+
+        let exec_permission = if deny_exec { "-exec" } else { "+exec" };
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&username)
+            .arg(&["on", "+info", "+multi", "+rpush", exec_permission])
+            .arg(format!(">{password}"))
+            .arg(format!("~trader-{trader_id}:*"))
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+
+        let redis_config = RedisCacheConfig {
+            username: Some(username.clone()),
+            password: Some(password),
+            ..redis_config
+        };
+
+        let config = CacheConfig {
+            buffer_interval_ms: Some(60_000),
+            ..Default::default()
+        };
+
+        let database = RedisCacheDatabase::new(trader_id, id, config, redis_config)
+            .await
+            .unwrap();
+        let mut adapter = RedisCacheDatabaseAdapter { database };
+        let key = format!("{}:orders:close-test", adapter.database.trader_key);
+        let value = "not an order list";
+        let _: () = admin.set(&key, value).await.unwrap();
+        adapter
+            .database
+            .insert(
+                "orders:close-test".to_string(),
+                Some(vec![Bytes::from_static(b"event")]),
+            )
+            .unwrap();
+
+        let outcome = adapter.close();
+        let stored: String = admin.get(&key).await.unwrap();
+        let _: () = admin.del(&key).await.unwrap();
+        redis::cmd("ACL")
+            .arg("DELUSER")
+            .arg(&username)
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+
+        let error = outcome.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Redis cache writer failed to persist pending writes"
         );
+        let redis_error = error.downcast::<redis::RedisError>().unwrap();
+
+        if deny_exec {
+            assert!(
+                matches!(redis_error.code(), Some("EXECABORT" | "NOPERM")),
+                "Expected Redis EXEC rejection, was {redis_error}"
+            );
+            let detail = redis_error.detail().unwrap();
+            assert!(detail.contains("no permissions"), "{redis_error}");
+            assert!(detail.contains("'exec' command"), "{redis_error}");
+        } else {
+            assert_eq!(redis_error.code(), Some("WRONGTYPE"), "{redis_error}");
+        }
+
+        assert_eq!(stored, value);
+        adapter.close().unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_close_times_out_while_redis_writer_reconnects() {
+        let _guard = redis_test_mutex().lock().await;
+        let id = UUID4::new();
+        let username = format!("cache-close-{id}");
+        let password = UUID4::new().to_string();
+        let trader_id = TraderId::from(format!("CLOSE-{id}"));
+        let redis_config = redis_cache_config();
+        let mut admin = create_redis_connection("cache-close-test", &redis_config)
+            .await
+            .unwrap();
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&username)
+            .arg(&["on", "+info", "+set", "+multi", "+exec"])
+            .arg(format!(">{password}"))
+            .arg(format!("~trader-{trader_id}:*"))
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+
+        let config = RedisCacheConfig {
+            username: Some(username.clone()),
+            password: Some(password),
+            max_delay: 1,
+            factor: 1_000,
+            number_of_retries: RedisCacheConfig::default().number_of_retries,
+            ..redis_config
+        };
+
+        let database = RedisCacheDatabase::new(trader_id, id, CacheConfig::default(), config)
+            .await
+            .unwrap();
+        let mut adapter = RedisCacheDatabaseAdapter { database };
+        let payload = vec![Bytes::from_static(b"cache-close")];
+        let trader_key = adapter.database.trader_key.clone();
+        let ready_key = format!("{trader_key}:general:ready");
+        adapter
+            .database
+            .insert("general:ready".to_string(), Some(payload.clone()))
+            .unwrap();
+        wait_until_async(
+            || {
+                let mut conn = admin.clone();
+                let key = &ready_key;
+                async move { conn.exists(key).await.unwrap() }
+            },
+            Duration::from_secs(3),
+        )
+        .await;
+
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&username)
+            .arg("off")
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+        let disconnected: usize = redis::cmd("CLIENT")
+            .arg(&["KILL", "USER", &username])
+            .query_async(&mut admin)
+            .await
+            .unwrap();
+
+        for key in ["general:disconnected", "general:reconnecting"] {
+            adapter
+                .database
+                .insert(key.to_string(), Some(payload.clone()))
+                .unwrap();
+        }
+
+        let (close_tx, close_rx) = tokio::sync::oneshot::channel();
+
+        let _close = std::thread::spawn(move || {
+            let first = adapter.close();
+            let after_close = adapter
+                .database
+                .insert("general:closed".to_string(), Some(payload));
+            let second = adapter.close();
+            let _ = close_tx.send((first, after_close, second));
+        });
+
+        let closed = tokio::time::timeout(Duration::from_secs(10), close_rx).await;
+
+        redis::cmd("ACL")
+            .arg("DELUSER")
+            .arg(&username)
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+        let keys = ["ready", "disconnected", "reconnecting", "closed"]
+            .map(|key| format!("{trader_key}:general:{key}"));
+        let _: () = admin.del(&keys).await.unwrap();
+
+        let (first, after_close, second) = closed.expect("Cache writer did not close").unwrap();
+        assert_eq!(disconnected, 2);
+        assert_eq!(
+            first.unwrap_err().to_string(),
+            "Redis cache writer made no progress for 5s during shutdown, pending writes may not have been persisted"
+        );
+        assert_eq!(
+            after_close.unwrap_err().to_string(),
+            "Failed to send to channel: channel closed"
+        );
+        second.unwrap();
     }
 
     /// Tests `add_custom_data` and `load_custom_data` roundtrip with filtering by `type_name`
@@ -4856,6 +5351,220 @@ mod serial_tests {
         adapter.flush().unwrap();
     }
 
+    /// A record whose currency write is lost stays readable, since its own write stores the currency.
+    #[rstest]
+    #[case::instrument("instrument", "ZZLW1", 1)]
+    #[case::account("account", "ZZLW2", 1)]
+    #[case::account_update("account update", "ZZLW3", 1)]
+    #[case::instrument_rewritten("instrument", "ZZLW4", 2)]
+    #[case::account_rewritten("account", "ZZLW5", 2)]
+    #[case::account_update_rewritten("account update", "ZZLW6", 2)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_record_restores_after_its_currency_write_is_lost(
+        #[case] record: &str,
+        #[case] code: &str,
+        #[case] lost_writes: usize,
+    ) {
+        let _guard = redis_test_mutex().lock().await;
+        let trader_id = TraderId::from(format!("LOST-{}", UUID4::new()));
+        let currency = unregistered_currency(code);
+        let instrument = instrument_quoted_in(currency);
+        let account_id = AccountId::new("SIM-001");
+        let mut account = account_holding(currency, account_id.as_str());
+        let (mut admin, config, dropped) =
+            redis_dropping_connections_at(format!(":currencies:{code}\r\n"), lost_writes).await;
+        let database =
+            RedisCacheDatabase::new(trader_id, UUID4::new(), CacheConfig::default(), config)
+                .await
+                .unwrap();
+        let trader_key = database.trader_key.clone();
+        let adapter = RedisCacheDatabaseAdapter { database };
+        let mut cache = Cache::new(None, Some(Box::new(adapter)));
+
+        if record == "account update" {
+            let event = account.last_event().unwrap();
+            account = account_holding(Currency::USD(), account_id.as_str());
+            cache.add_account(account.clone()).unwrap();
+            account.apply(event).unwrap();
+        }
+
+        // Each lost write drops the connection, the last of them ahead of the write that lands
+        for _ in 0..lost_writes {
+            match record {
+                "instrument" => cache.add_instrument(instrument.clone()).unwrap(),
+                "account" => cache.add_account(account.clone()).unwrap(),
+                "account update" => cache.update_account(&account).unwrap(),
+                _ => unreachable!(),
+            }
+        }
+
+        cache.dispose();
+
+        let database = RedisCacheDatabase::new(
+            trader_id,
+            UUID4::new(),
+            CacheConfig::default(),
+            redis_cache_config(),
+        )
+        .await
+        .unwrap();
+        let loaded = RedisCacheDatabaseAdapter { database }.load_all().await;
+        let keys: Vec<String> = admin.keys(format!("{trader_key}:*")).await.unwrap();
+        let _: () = admin.del(keys).await.unwrap();
+
+        let loaded = loaded.unwrap();
+        assert_eq!(dropped.load(Ordering::SeqCst), lost_writes);
+        assert_eq!(loaded.currencies[&currency.code].name, currency.name);
+        assert_eq!(
+            loaded.currencies[&currency.code].precision,
+            currency.precision
+        );
+
+        if record == "instrument" {
+            assert_eq!(loaded.instruments.get(&instrument.id()), Some(&instrument));
+        } else {
+            let restored = &loaded.accounts[&account_id];
+            assert_eq!(restored.last_event(), account.last_event());
+            assert_eq!(restored.event_count(), account.event_count());
+        }
+    }
+
+    /// The currencies stored with a record leave one already stored as it is, expiration included.
+    #[rstest]
+    #[case::instrument("ZZLW7", false)]
+    #[case::account("ZZLW8", true)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_record_write_keeps_a_stored_currency(#[case] code: &str, #[case] account: bool) {
+        let _guard = redis_test_mutex().lock().await;
+        let mut adapter = get_redis_cache_adapter().await.unwrap();
+        let currency = unregistered_currency(code);
+        let stored = Currency {
+            name: "Stored".into(),
+            ..currency
+        };
+
+        adapter.add_currency(&stored).unwrap();
+        let key = format!("{}:currencies:{code}", adapter.database.trader_key);
+        let mut con = adapter.database.con.clone();
+        wait_until_async(
+            || {
+                let (mut con, key) = (con.clone(), key.clone());
+                async move { con.expire::<_, bool>(key, 3_600).await.unwrap() }
+            },
+            Duration::from_secs(5),
+        )
+        .await;
+
+        if account {
+            adapter
+                .add_account(&account_holding(currency, "SIM-001"))
+                .unwrap();
+        } else {
+            adapter
+                .add_instrument(&instrument_quoted_in(currency))
+                .unwrap();
+        }
+
+        adapter.close().unwrap();
+        let mut restarted = connect_redis_cache_adapter().await.unwrap();
+        let loaded = restarted.load_currency(&currency.code).await.unwrap();
+        let expires_in: i64 = con.ttl(&key).await.unwrap();
+        restarted.flush().unwrap();
+        restarted.close().unwrap();
+
+        assert_eq!(loaded.unwrap().name, stored.name);
+        assert!(expires_in > 0, "{expires_in}");
+    }
+
+    /// A currency write the writer cannot access discards only the instrument stored with it, and
+    /// leaves the buffered writes around it in place. With `defi`, an instrument write runs its own
+    /// checked transaction before the buffer.
+    #[cfg(not(feature = "defi"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_refused_instrument_currency_write_keeps_other_buffered_writes() {
+        let _guard = redis_test_mutex().lock().await;
+        let mut con = create_redis_connection("currency-acl-test", &redis_cache_config())
+            .await
+            .unwrap();
+        let username = format!("currency-acl-test-{}", UUID4::new());
+        let password = UUID4::new().to_string();
+        let trader_id = TraderId::from(format!("CURRENCY-ACL-{}", UUID4::new()));
+        let trader_key = format!("trader-{trader_id}");
+        redis::cmd("ACL")
+            .arg("SETUSER")
+            .arg(&username)
+            .arg("on")
+            .arg(format!(">{password}"))
+            .arg(format!("~{trader_key}:general:*"))
+            .arg(format!("~{trader_key}:instruments:*"))
+            .arg(&["+info", "+set", "+multi", "+exec"])
+            .exec_async(&mut con)
+            .await
+            .unwrap();
+
+        let config = RedisCacheConfig {
+            username: Some(username.clone()),
+            password: Some(password),
+            ..redis_cache_config()
+        };
+        let cache_config = CacheConfig {
+            buffer_interval_ms: Some(60_000),
+            ..Default::default()
+        };
+        let database = RedisCacheDatabase::new(trader_id, UUID4::new(), cache_config, config)
+            .await
+            .unwrap();
+        let mut adapter = RedisCacheDatabaseAdapter { database };
+        let instrument = instrument_quoted_in(unregistered_currency("ZZLX1"));
+        adapter
+            .database
+            .insert(
+                "general:before".to_string(),
+                Some(vec![Bytes::from_static(b"before")]),
+            )
+            .unwrap();
+        adapter.add_instrument(&instrument).unwrap();
+        adapter
+            .database
+            .insert(
+                "general:after".to_string(),
+                Some(vec![Bytes::from_static(b"after")]),
+            )
+            .unwrap();
+
+        let closed = adapter.close();
+
+        let removed: usize = redis::cmd("ACL")
+            .arg("DELUSER")
+            .arg(&username)
+            .query_async(&mut con)
+            .await
+            .unwrap();
+        let mut keys: Vec<String> = con.keys(format!("{trader_key}:*")).await.unwrap();
+        keys.sort();
+
+        if !keys.is_empty() {
+            con.del::<_, ()>(&keys).await.unwrap();
+        }
+
+        assert_eq!(removed, 1);
+        assert_eq!(
+            keys,
+            vec![
+                format!("{trader_key}:general:after"),
+                format!("{trader_key}:general:before"),
+            ]
+        );
+        let error = format!(
+            "{:#}",
+            closed.expect_err("the refused instrument write must surface")
+        );
+        assert!(
+            error.contains(&format!("{trader_key}:instruments:{}", instrument.id())),
+            "{error}"
+        );
+    }
+
     /// A code containing the key delimiter round-trips through the bulk load.
     ///
     /// Hyperliquid HIP-3 base currencies look like `xyz:TSLA`, so the code is read from the whole
@@ -4934,7 +5643,7 @@ mod serial_tests {
             .expect_err("a record under another code's key must fail the load");
 
         let expected = bare_code.map_or_else(
-            || "Currency record under key ZZQ9X holds code ZZQ6".to_string(),
+            || "Invalid currency record for ZZQ9X: Currency record under key ZZQ9X holds code ZZQ6".to_string(),
             |code| format!("Invalid currency record for ZZQ9X: bare currency code '{code}' does not match key 'ZZQ9X'"),
         );
         assert_eq!(error.to_string(), expected);

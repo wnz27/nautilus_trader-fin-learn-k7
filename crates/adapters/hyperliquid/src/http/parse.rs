@@ -16,7 +16,9 @@
 use anyhow::Context;
 use indexmap::IndexMap;
 use jiff::Timestamp;
-use nautilus_core::{Params, UUID4, UnixNanos, datetime::unix_nanos_to_iso8601};
+use nautilus_core::{
+    Params, UUID4, UnixNanos, correctness::CorrectnessError, datetime::unix_nanos_to_iso8601,
+};
 use nautilus_model::{
     data::TradeTick,
     enums::{
@@ -24,7 +26,10 @@ use nautilus_model::{
         PositionSide, TimeInForce, TriggerType,
     },
     identifiers::{AccountId, ClientOrderId, InstrumentId, Symbol, TradeId, VenueOrderId},
-    instruments::{BinaryOption, CryptoPerpetual, CurrencyPair, Instrument, InstrumentAny},
+    instruments::{
+        BinaryOption, CryptoPerpetual, CurrencyPair, Instrument, InstrumentAny,
+        tick_scheme::SIGNIFICANT_FIGURES_TICK_SCHEME_NAME,
+    },
     reports::{FillReport, OrderStatusReport, PositionStatusReport},
     types::{Currency, Money, Price, Quantity},
 };
@@ -46,8 +51,9 @@ use crate::{
             HyperliquidSide, HyperliquidTimeInForce,
         },
         parse::{
-            format_outcome_nautilus_symbol, is_conditional_order_data, make_fill_trade_id,
-            millis_to_nanos, parse_trigger_order_type, parse_trigger_order_type_label,
+            format_outcome_nautilus_symbol, is_conditional_order_data, make_fill_report_trade_id,
+            millis_to_nanos, order_status_from_size, parse_trigger_order_type,
+            parse_trigger_order_type_label, validate_settlement_terms,
         },
         types::HyperliquidAssetId,
     },
@@ -56,7 +62,7 @@ use crate::{
 };
 
 /// Market type enumeration for normalized instrument definitions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HyperliquidMarketType {
     /// Perpetual futures contract.
     Perp,
@@ -72,7 +78,7 @@ pub enum HyperliquidMarketType {
 /// The venue's `outcomeMeta` payload is partial today (no precision or
 /// expiry fields), so unknown values are left as defaults until real venue
 /// payloads are available.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HyperliquidOutcomeMetadata {
     /// HIP-4 outcome index (`outcome` field from `outcomeMeta`).
     pub outcome_index: u32,
@@ -99,8 +105,8 @@ pub struct HyperliquidOutcomeMetadata {
 /// Normalized instrument definition produced by this parser.
 ///
 /// This deliberately avoids any tight coupling to Nautilus domain types.
-/// The InstrumentProvider can later convert this into Nautilus `Instrument`s.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The `InstrumentProvider` can later convert this into Nautilus `Instrument`s.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HyperliquidInstrumentDef {
     /// Human-readable symbol (e.g., "BTC-USD-PERP", "PURR-USDC-SPOT").
     pub symbol: Ustr,
@@ -171,12 +177,12 @@ fn sanitize_symbol(value: &str) -> std::borrow::Cow<'_, str> {
 /// Hyperliquid perps follow specific rules:
 /// - Quote and settlement are the dex's collateral token, so notional, PnL and fees are in the
 ///   currency the account holds (USDC on the standard dex). The venue labels prices as USD.
-/// - Price decimals = max(0, 6 - sz_decimals) per venue docs
-/// - Active = !is_delisted
+/// - Price decimals = max(0, 6 - `sz_decimals`) per venue docs
+/// - Active = !`is_delisted`
 ///
 /// `asset_index_base` controls the starting offset for asset IDs:
 /// - Standard perps (dex 0): base = 0
-/// - HIP-3 dexes: base = 100_000 + dex_index * 10_000
+/// - HIP-3 dexes: base = `100_000` + `dex_index` * `10_000`
 ///
 /// Delisted instruments are included but marked as inactive to support
 /// parsing historical data for instruments that may still have trading history.
@@ -269,7 +275,7 @@ pub(crate) fn resolve_perp_collateral_currency(
 /// Parse spot instrument definitions from Hyperliquid `spotMeta` response.
 ///
 /// Hyperliquid spot follows these rules:
-/// - Price decimals = max(0, 8 - base_sz_decimals) per venue docs
+/// - Price decimals = max(0, 8 - `base_sz_decimals`) per venue docs
 /// - Size decimals from base token
 /// - All pairs in the universe are active, including non-canonical pairs
 pub fn parse_spot_instruments(meta: &SpotMeta) -> Result<Vec<HyperliquidInstrumentDef>, String> {
@@ -284,14 +290,8 @@ pub fn parse_spot_instruments(meta: &SpotMeta) -> Result<Vec<HyperliquidInstrume
         tokens_by_index.insert(token.index, token);
     }
 
-    // Cache canonical pairs first because base-token aliases are first-write-wins
     let mut pairs = meta.universe.iter().collect::<Vec<_>>();
-    pairs.sort_by(|a, b| {
-        b.is_canonical
-            .cmp(&a.is_canonical)
-            .then(a.index.cmp(&b.index))
-    });
-
+    pairs.sort_by_key(|pair| spot_pair_priority(pair.is_canonical, u64::from(pair.index)));
     for pair in pairs {
         let base_token = tokens_by_index
             .get(&pair.tokens[0])
@@ -343,6 +343,10 @@ pub fn parse_spot_instruments(meta: &SpotMeta) -> Result<Vec<HyperliquidInstrume
     }
 
     Ok(defs)
+}
+
+pub(super) const fn spot_pair_priority(is_canonical: bool, pair_index: u64) -> (bool, u64) {
+    (!is_canonical, pair_index)
 }
 
 // Precision for HIP-4 outcome side tokens, which `outcomeMeta` does not expose.
@@ -622,7 +626,7 @@ fn parse_outcome_expiry_ns(s: &str) -> Option<UnixNanos> {
 }
 
 /// Settlement state for a single HIP-4 outcome side token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutcomeSettlement {
     /// Outcome index from `outcomeMeta`.
     pub outcome_index: u32,
@@ -823,6 +827,7 @@ pub fn create_instrument_from_def(
     let raw_symbol = Symbol::new(def.raw_symbol);
     let price_increment = Price::from(def.tick_size.to_string());
     let size_increment = Quantity::from(def.lot_size.to_string());
+    let tick_scheme = Ustr::from(SIGNIFICANT_FIGURES_TICK_SCHEME_NAME);
 
     match def.market_type {
         HyperliquidMarketType::Spot => {
@@ -842,6 +847,7 @@ pub fn create_instrument_from_def(
                     .size_precision(def.size_decimals as u8)
                     .price_increment(price_increment)
                     .size_increment(size_increment)
+                    .tick_scheme(tick_scheme)
                     .maybe_min_notional(min_notional)
                     .info(info)
                     // Identical to ts_init for now
@@ -878,6 +884,7 @@ pub fn create_instrument_from_def(
                     .size_precision(def.size_decimals as u8)
                     .price_increment(price_increment)
                     .size_increment(size_increment)
+                    .tick_scheme(tick_scheme)
                     .maybe_min_notional(min_notional)
                     .info(info_with_asset_index(None, def.asset_index))
                     // Identical to ts_init for now
@@ -959,7 +966,7 @@ fn parse_fill_side(side: &HyperliquidSide) -> OrderSide {
     }
 }
 
-/// Parse WebSocket order data to OrderStatusReport.
+/// Parse WebSocket order data to `OrderStatusReport`.
 ///
 /// # Errors
 ///
@@ -979,7 +986,7 @@ pub fn parse_order_status_report_from_ws(
     )
 }
 
-/// Parse basic order data to OrderStatusReport.
+/// Parse basic order data to `OrderStatusReport`.
 ///
 /// # Errors
 ///
@@ -1032,15 +1039,11 @@ pub fn parse_order_status_report_from_basic(
     let filled_qty = Quantity::from_decimal_dp(filled_sz, size_precision)
         .map_err(|e| anyhow::anyhow!("Failed to create quantity from filled_sz: {e}"))?;
 
-    // The venue marks an order `filled` once it stops executing, with `sz` holding any remainder
-    // it canceled (seen on IOC orders). A filled report would leave that remainder open.
     let venue_status = OrderStatus::from(*status);
-    let remainder_canceled = venue_status == OrderStatus::Filled && filled_qty < quantity;
-    let order_status = if remainder_canceled {
-        OrderStatus::Canceled
-    } else {
-        venue_status
-    };
+    let reduce_only = *status == HyperliquidOrderStatusEnum::ReduceOnlyCanceled
+        || order.reduce_only == Some(true);
+    let (order_status, filled_qty) =
+        order_status_from_size(venue_status, quantity, filled_qty, reduce_only);
 
     let ts_accepted = UnixNanos::from(order.timestamp * 1_000_000);
     let ts_last = ts_accepted;
@@ -1074,13 +1077,10 @@ pub fn parse_order_status_report_from_basic(
         report = report.with_post_only(true);
     }
 
-    if let Some(reduce_only) = order.reduce_only {
-        report = report.with_reduce_only(reduce_only);
-    }
-
+    report = report.with_reduce_only(reduce_only);
     if let Some(reason) = status.rejection_reason() {
         report = report.with_cancel_reason(reason.to_string());
-    } else if remainder_canceled {
+    } else if venue_status == OrderStatus::Filled && order_status == OrderStatus::Canceled {
         report = report.with_cancel_reason("Unfilled remainder canceled".to_string());
     }
 
@@ -1096,7 +1096,7 @@ pub fn parse_order_status_report_from_basic(
         report = report.with_price(price);
     }
 
-    if is_conditional && let Some(trigger_px) = order.trigger_px {
+    if is_conditional && let Some(trigger_px) = order.trigger_px.filter(|px| *px > Decimal::ZERO) {
         let trigger_price = Price::from_decimal_dp(trigger_px, price_precision)
             .map_err(|e| anyhow::anyhow!("Failed to create trigger price: {e}"))?;
         report = report
@@ -1223,13 +1223,15 @@ pub fn filter_recent_public_trades(
     filtered
 }
 
-/// Parse Hyperliquid fill to FillReport.
+/// Parses a Hyperliquid fill into a [`FillReport`].
 ///
-/// Preserves the raw venue CLOID as the client order ID when present.
+/// Order fills preserve the raw venue CLOID when present. Account settlements have no
+/// client order ID.
 ///
 /// # Errors
 ///
-/// Returns an error if required fields are missing or invalid.
+/// Returns an error if required fields are missing or invalid, or a settlement does not
+/// cover the full position at instrument precision.
 pub fn parse_fill_report(
     fill: &HyperliquidFill,
     instrument: &dyn Instrument,
@@ -1248,7 +1250,9 @@ pub fn parse_fill_report(
         );
     }
 
-    let trade_id = make_fill_trade_id(
+    let is_settlement = matches!(fill.dir, HyperliquidFillDirection::Settlement);
+    let trade_id = make_fill_report_trade_id(
+        is_settlement,
         &fill.hash,
         fill.oid,
         fill.px,
@@ -1256,6 +1260,7 @@ pub fn parse_fill_report(
         fill.time,
         fill.start_position,
     );
+
     let order_side = parse_fill_side(&fill.side);
 
     let price_precision = instrument.price_precision();
@@ -1266,11 +1271,11 @@ pub fn parse_fill_report(
     let last_qty = Quantity::from_decimal_dp(fill.sz.abs(), size_precision)
         .map_err(|e| anyhow::anyhow!("Failed to create quantity from fill sz: {e}"))?;
 
-    let fee_amount = fill.fee;
+    if is_settlement {
+        validate_settlement_terms(fill.px, fill.sz, fill.start_position, last_px, last_qty)?;
+    }
 
-    let fee_currency = resolve_fee_currency(fill.fee_token.as_str(), fee_amount, instrument)?;
-    let commission = Money::from_decimal(fee_amount, fee_currency)
-        .map_err(|e| anyhow::anyhow!("Failed to create commission from fee: {e}"))?;
+    let commission = parse_fill_commission(fill.fee, fill.fee_token.as_str(), instrument)?;
 
     // Determine liquidity side based on 'crossed' flag
     let liquidity_side = if fill.crossed {
@@ -1281,14 +1286,18 @@ pub fn parse_fill_report(
 
     let ts_event = UnixNanos::from(fill.time * 1_000_000);
     let report_id = UUID4::new();
-    let client_order_id = fill
-        .cloid
-        .as_deref()
-        .map(ClientOrderId::new_checked)
-        .transpose()
-        .context("invalid fill client order ID")?;
 
-    let report = FillReport::new(
+    let client_order_id = if is_settlement {
+        None
+    } else {
+        fill.cloid
+            .as_deref()
+            .map(ClientOrderId::new_checked)
+            .transpose()
+            .context("invalid fill client order ID")?
+    };
+
+    let mut report = FillReport::new(
         account_id,
         instrument_id,
         venue_order_id,
@@ -1305,10 +1314,34 @@ pub fn parse_fill_report(
         Some(report_id),
     );
 
+    report.is_settlement = is_settlement;
+
     Ok(report)
 }
 
-/// Parse position data from clearinghouse state to PositionStatusReport.
+pub(crate) fn parse_fill_commission(
+    fee: Decimal,
+    fee_token: &str,
+    instrument: &dyn Instrument,
+) -> anyhow::Result<Money> {
+    let fee_currency = resolve_fee_currency(fee_token, fee, instrument)?;
+    let commission = Money::from_decimal(fee, fee_currency).map_err(FillCommissionError)?;
+    Ok(commission)
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Failed to create commission from fee: {0}")]
+pub(crate) struct FillCommissionError(#[source] CorrectnessError);
+
+impl FillCommissionError {
+    pub(super) fn invalid(message: impl Into<String>) -> Self {
+        Self(CorrectnessError::PredicateViolation {
+            message: message.into(),
+        })
+    }
+}
+
+/// Parse position data from clearinghouse state to `PositionStatusReport`.
 ///
 /// # Errors
 ///
@@ -1406,6 +1439,7 @@ mod tests {
         },
         *,
     };
+    use crate::common::parse::make_fill_trade_id;
 
     #[rstest]
     fn test_parse_fill_side() {
@@ -1986,6 +2020,10 @@ mod tests {
 
         match instrument {
             InstrumentAny::CurrencyPair(pair) => {
+                assert_eq!(
+                    pair.tick_scheme(),
+                    Some(Ustr::from(SIGNIFICANT_FIGURES_TICK_SCHEME_NAME))
+                );
                 let min_notional = pair.min_notional.unwrap();
                 let info = pair.info.unwrap();
                 assert_eq!(min_notional.currency, Currency::USDC());
@@ -2024,9 +2062,7 @@ mod tests {
 
     #[rstest]
     fn test_parse_spot_instruments_sorts_canonical_before_non_canonical() {
-        // Non-canonical pair uses a lower pair index than the canonical one;
-        // the sort must still put canonical first so the base-token alias in
-        // cache_instrument resolves to the canonical instrument.
+        // Canonical pairs sort first even when their pair index is higher
         let tokens = vec![
             SpotToken {
                 name: "USDC".to_string(),
@@ -3070,12 +3106,15 @@ mod tests {
     }
 
     #[rstest]
-    #[case("Ioc", "0.0005", OrderStatus::Canceled, "0.0145")]
-    #[case("Gtc", "0.0005", OrderStatus::Canceled, "0.0145")]
-    #[case("Ioc", "0.0", OrderStatus::Filled, "0.015")]
-    #[case("Ioc", "0.000001", OrderStatus::Filled, "0.015")] // Below size precision
+    #[case("Ioc", false, "0.0005", OrderStatus::Canceled, "0.0145")]
+    #[case("Gtc", false, "0.0005", OrderStatus::Canceled, "0.0145")]
+    #[case("Gtc", true, "0.0005", OrderStatus::Canceled, "0")]
+    #[case("Ioc", false, "0.0", OrderStatus::Filled, "0.015")]
+    #[case("Ioc", true, "0.0", OrderStatus::Filled, "0.015")]
+    #[case("Ioc", false, "0.000001", OrderStatus::Filled, "0.015")] // Below size precision
     fn test_parse_order_status_report_from_basic_filled_with_remainder(
         #[case] tif: &str,
+        #[case] reduce_only: bool,
         #[case] sz: &str,
         #[case] expected_status: OrderStatus,
         #[case] expected_filled: &str,
@@ -3087,6 +3126,7 @@ mod tests {
         row["origSz"] = json!("0.015");
         row["sz"] = json!(sz);
         row["tif"] = json!(tif);
+        row["reduceOnly"] = json!(reduce_only);
         let order: WsBasicOrderData = serde_json::from_value(row).unwrap();
 
         let report = parse_order_status_report_from_basic(
@@ -3101,6 +3141,7 @@ mod tests {
         assert_eq!(report.order_status, expected_status);
         assert_eq!(report.quantity, Quantity::from("0.015"));
         assert_eq!(report.filled_qty, Quantity::from(expected_filled));
+        assert_eq!(report.reduce_only, reduce_only);
         assert!(report.price.is_none(), "venue-filled rows carry no price");
         assert_eq!(
             report.cancel_reason.is_some(),

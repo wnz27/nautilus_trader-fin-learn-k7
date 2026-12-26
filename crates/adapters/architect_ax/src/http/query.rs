@@ -31,7 +31,7 @@ use crate::common::enums::{AxCandleWidth, AxOrderStatus};
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-tickers>
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GetTickersParams {
     /// Maximum number of tickers to return.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -56,7 +56,7 @@ impl GetTickersParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-ticker>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetTickerParams {
     /// Instrument symbol, e.g. "GBPUSD-PERP", "EURUSD-PERP".
     pub symbol: Ustr,
@@ -74,7 +74,7 @@ impl GetTickerParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/symbols-instruments/get-instrument>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetInstrumentParams {
     /// Instrument symbol, e.g. "GBPUSD-PERP", "EURUSD-PERP".
     pub symbol: Ustr,
@@ -92,7 +92,7 @@ impl GetInstrumentParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-candles>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetCandlesParams {
     /// Instrument symbol.
     pub symbol: Ustr,
@@ -127,7 +127,7 @@ impl GetCandlesParams {
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-current-candle>
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-last-candle>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetCandleParams {
     /// Instrument symbol.
     pub symbol: Ustr,
@@ -146,11 +146,39 @@ impl GetCandleParams {
     }
 }
 
+/// Parameters for the GET /underlying-prices endpoint.
+///
+/// # References
+/// - <https://docs.architect.exchange/api-reference>
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GetUnderlyingPricesParams {
+    /// Instrument symbol.
+    pub symbol: Ustr,
+    /// Maximum number of records to return.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i32>,
+    /// Timestamp sort direction (`asc` or `desc`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort_ts: Option<String>,
+}
+
+impl GetUnderlyingPricesParams {
+    /// Creates a new [`GetUnderlyingPricesParams`] for the given symbol.
+    #[must_use]
+    pub fn new(symbol: Ustr) -> Self {
+        Self {
+            symbol,
+            limit: None,
+            sort_ts: None,
+        }
+    }
+}
+
 /// Parameters for the GET /funding-rates endpoint.
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-funding-rates>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetFundingRatesParams {
     /// Instrument symbol.
     pub symbol: Ustr,
@@ -188,7 +216,7 @@ impl GetFundingRatesParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetFundingSlotsParams {
     /// Instrument symbol.
     pub symbol: Ustr,
@@ -210,7 +238,7 @@ impl GetFundingSlotsParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/order-management/get-order-fills>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetFillsParams {
     /// Start timestamp in nanoseconds.
     pub start_timestamp_ns: i64,
@@ -336,7 +364,7 @@ impl GetTransactionsParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-trades>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetTradesParams {
     /// Instrument symbol, e.g. "BTC-PERP".
     pub symbol: Ustr,
@@ -357,7 +385,7 @@ impl GetTradesParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/marketdata/get-book>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetBookParams {
     /// Instrument symbol, e.g. "BTC-PERP".
     pub symbol: Ustr,
@@ -380,7 +408,7 @@ impl GetBookParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/order-management/get-order-status>
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GetOrderStatusParams {
     /// Order ID (e.g. "O-01ARZ3NDEKTSV4RRFFQ69G5FAV").
     #[serde(rename = "oid", skip_serializing_if = "Option::is_none")]
@@ -414,7 +442,7 @@ impl GetOrderStatusParams {
 ///
 /// # References
 /// - <https://docs.architect.exchange/api-reference/order-management/get-open-orders>
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GetOpenOrdersParams {
     /// Optional account ID. AX uses the primary account when omitted.
     #[serde(skip_serializing_if = "Option::is_none")]

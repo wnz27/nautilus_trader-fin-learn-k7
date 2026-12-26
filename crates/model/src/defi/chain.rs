@@ -27,14 +27,14 @@ use crate::types::Currency;
 
 /// Represents different blockchain networks.
 #[derive(
-    Debug,
     Clone,
     Copy,
-    Hash,
-    PartialOrd,
+    Debug,
     PartialEq,
-    Ord,
     Eq,
+    PartialOrd,
+    Ord,
+    Hash,
     Display,
     EnumIter,
     EnumString,
@@ -43,6 +43,10 @@ use crate::types::Currency;
 )]
 #[non_exhaustive]
 #[strum(ascii_case_insensitive)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.model")
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
@@ -54,7 +58,6 @@ use crate::types::Currency;
         rename_all = "SCREAMING_SNAKE_CASE",
     )
 )]
-#[cfg_attr(feature = "python", pyo3_stub_gen::derive::gen_stub_pyclass_enum)]
 pub enum Blockchain {
     Abstract,
     Arbitrum,
@@ -136,8 +139,11 @@ pub enum Blockchain {
     feature = "python",
     pyo3::pyclass(module = "nautilus_trader.model", from_py_object)
 )]
-#[cfg_attr(feature = "python", pyo3_stub_gen::derive::gen_stub_pyclass)]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.model")
+)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chain {
     /// The blockchain network type.
     pub name: Blockchain,
@@ -302,7 +308,6 @@ impl Chain {
     #[must_use]
     pub fn from_chain_name(chain_name: &str) -> Option<&'static Self> {
         let blockchain = Blockchain::from_str(chain_name).ok()?;
-
         match blockchain {
             Blockchain::Abstract => Some(&chains::ABSTRACT),
             Blockchain::Arbitrum => Some(&chains::ARBITRUM),

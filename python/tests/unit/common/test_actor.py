@@ -62,6 +62,8 @@ from nautilus_trader.model import InstrumentId
 from nautilus_trader.model import InstrumentStatus
 from nautilus_trader.model import MarketStatusAction
 from nautilus_trader.model import MarkPriceUpdate
+from nautilus_trader.model import OptionChainLegSource
+from nautilus_trader.model import OptionChainReference
 from nautilus_trader.model import OptionChainSlice
 from nautilus_trader.model import OptionGreeks
 from nautilus_trader.model import OptionSeriesId
@@ -76,6 +78,7 @@ from nautilus_trader.model import PoolLiquidityUpdate
 from nautilus_trader.model import PoolLiquidityUpdateType
 from nautilus_trader.model import PoolSwap
 from nautilus_trader.model import Price
+from nautilus_trader.model import PriceType
 from nautilus_trader.model import Quantity
 from nautilus_trader.model import QuoteTick
 from nautilus_trader.model import StrikeRange
@@ -263,6 +266,8 @@ OPTION_CHAIN_SUBSCRIPTION_PARAMETERS = (
     "strike_range",
     "snapshot_interval_ms",
     "client_id",
+    "leg_source",
+    "atm_reference",
     "params",
 )
 
@@ -1498,15 +1503,10 @@ def _make_token1(chain: object) -> object:
     )
 
 
-@pytest.mark.xfail(
-    run=False,
-    strict=True,
-    reason="Canonical signal callbacks reenter before the current publication completes",
-)
 @pytest.mark.parametrize("fanout", [False, True], ids=["self_publication", "nested_fanout"])
 def test_reentrant_signal_publication_preserves_callback_order(fanout: bool) -> None:
     """
-    Reproduce callback ordering failures by running with --runxfail.
+    Deliver the outer publication to its recipients before the nested signal.
     """
     trace: list[str] = []
 
@@ -1555,31 +1555,24 @@ def test_reentrant_signal_publication_preserves_callback_order(fanout: bool) -> 
 
 
 @pytest.mark.parametrize("operation", ["subscribe_signal", "unsubscribe_signal"])
-def test_signal_subscription_borrow_conflict_names_operation(operation: str) -> None:
+def test_signal_subscription_from_python_start_hook(operation: str) -> None:
     """
-    Retain the operation name when startup reenters a borrowed Python actor.
+    Accept a signal subscription change from the start hook of a direct Python start.
     """
+    results = []
 
-    class BorrowingActor(DataActor):
+    class SubscribingActor(DataActor):
         def on_start(self) -> None:
-            getattr(self, operation)("reentry")
+            results.append(getattr(self, operation)("reentry"))
 
     engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
-    actor = BorrowingActor()
+    actor = SubscribingActor()
     engine.add_actor(actor)
     try:
-        with pytest.raises(RuntimeError) as exc:
-            actor.start()
+        actor.start()
 
-        message = str(exc.value)
-        assert message.startswith("Python on_start failed:\nTraceback (most recent call last):\n")
-        assert "in on_start\n" in message
-        assert message.endswith(
-            f"RuntimeError: Cannot modify Python actor during {operation}: "
-            "it is already borrowed. Release existing borrows before accessing it mutably; "
-            "callback reentry can cause this conflict\n",
-        )
-        assert getattr(actor, operation)("reentry") is None
+        assert results == [None]
+        assert actor.is_running()
     finally:
         engine.dispose()
 
@@ -1606,16 +1599,12 @@ def test_signal_subscription_shared_borrow_conflict_names_operation(operation: s
                     trace.append(str(e))
             trace.append(f"{signal.value}:exit")
 
-    class InitialPublisher(DataActor):
-        def on_start(self) -> None:
-            self.publish_signal("reentry", "outer", ts_event=1)
-
     engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
     actor = BorrowingActor()
     engine.add_actor(actor)
-    engine.add_actor(InitialPublisher())
     try:
-        engine.run()
+        engine.run(streaming=True)
+        actor.publish_signal("reentry", "outer", ts_event=1)
 
         assert trace == [
             "outer:enter",
@@ -1667,5 +1656,37 @@ def test_option_chain_snapshot_interval_validation(
                 )
                 is None
             )
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("component_type", [DataActor, Strategy])
+def test_option_chain_subscription_sources(component_type: type) -> None:
+    """
+    Accept independent leg and ATM sources with params last.
+    """
+    engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
+    component = component_type()
+    if component_type is Strategy:
+        engine.add_strategy(component)
+    else:
+        engine.add_actor(component)
+
+    series_id = OptionSeriesId.from_expiry("DERIBIT", "BTC", "USD", "2027-03-26")
+    instrument_id = InstrumentId.from_str("BTC-INDEX.DERIBIT")
+    try:
+        engine.run(streaming=True)
+        component.subscribe_option_chain(
+            series_id,
+            StrikeRange.atm_relative(strikes_above=2, strikes_below=1),
+            leg_source=OptionChainLegSource.TRADES,
+            atm_reference=OptionChainReference.price(instrument_id, PriceType.INDEX),
+            params={"greeks_convention": "BLACK_SCHOLES"},
+        )
+
+        signature = inspect.signature(component.subscribe_option_chain)
+        assert tuple(signature.parameters) == OPTION_CHAIN_SUBSCRIPTION_PARAMETERS
+        assert signature.parameters["leg_source"].kind is inspect.Parameter.KEYWORD_ONLY
+        assert signature.parameters["params"].kind is inspect.Parameter.KEYWORD_ONLY
     finally:
         engine.dispose()

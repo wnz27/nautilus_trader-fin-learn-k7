@@ -27,15 +27,15 @@ use strum::{AsRefStr, Display, EnumIter, EnumString};
 
 /// Lighter protocol deployment.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -45,6 +45,10 @@ use strum::{AsRefStr, Display, EnumIter, EnumString};
 #[strum(ascii_case_insensitive, serialize_all = "lowercase")]
 #[cfg_attr(
     feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.lighter")
+)]
+#[cfg_attr(
+    feature = "python",
     pyo3::pyclass(
         eq,
         eq_int,
@@ -52,10 +56,6 @@ use strum::{AsRefStr, Display, EnumIter, EnumString};
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE",
     )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.lighter")
 )]
 pub enum LighterDeployment {
     /// The Lighter deployment.
@@ -67,15 +67,15 @@ pub enum LighterDeployment {
 
 /// Lighter API environment.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -85,6 +85,10 @@ pub enum LighterDeployment {
 #[strum(ascii_case_insensitive, serialize_all = "lowercase")]
 #[cfg_attr(
     feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.lighter")
+)]
+#[cfg_attr(
+    feature = "python",
     pyo3::pyclass(
         eq,
         eq_int,
@@ -92,10 +96,6 @@ pub enum LighterDeployment {
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE",
     )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.lighter")
 )]
 pub enum LighterEnvironment {
     /// Mainnet trading environment.
@@ -107,14 +107,14 @@ pub enum LighterEnvironment {
 
 /// Lighter product type reported by market metadata.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -144,14 +144,14 @@ impl LighterProductType {
 
 /// Lighter historical candle resolution.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -244,6 +244,7 @@ impl LighterCandleResolution {
             Self::OneDay => (1, BarAggregation::Day),
             Self::OneWeek => (1, BarAggregation::Week),
         };
+
         BarSpecification::new(step, aggregation, PriceType::Last)
     }
 
@@ -301,15 +302,15 @@ impl TryFrom<&BarType> for LighterCandleResolution {
 
 /// Lighter historical funding resolution.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -350,15 +351,15 @@ impl LighterFundingResolution {
 
 /// Filter accepted by Lighter market metadata endpoints.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -378,14 +379,14 @@ pub enum LighterOrderBookFilter {
 
 /// Status for Lighter market metadata.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -410,7 +411,7 @@ pub enum LighterMarketStatus {
 }
 
 /// Numeric transaction status returned by Lighter transaction queries.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize_repr, Deserialize_repr)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize_repr, Deserialize_repr)]
 #[repr(i64)]
 pub enum LighterTxStatus {
     Failed = 0,
@@ -421,14 +422,14 @@ pub enum LighterTxStatus {
 
 /// String order type used by REST and WebSocket order payloads.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -453,14 +454,14 @@ pub enum LighterOrderKind {
 
 /// String time-in-force used by REST and WebSocket order payloads.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -480,14 +481,14 @@ pub enum LighterOrderTimeInForce {
 
 /// String order status used by REST and WebSocket order payloads.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -543,6 +544,10 @@ impl LighterOrderStatus {
         }
     }
 
+    pub(crate) fn is_working(self) -> bool {
+        matches!(self, Self::Pending | Self::Open)
+    }
+
     // An unknown status is not known to be terminal, so order tracking stays in place
     pub(crate) fn is_terminal(self) -> bool {
         !matches!(
@@ -554,14 +559,14 @@ impl LighterOrderStatus {
 
 /// Side string used by REST and WebSocket order payloads.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -576,14 +581,14 @@ pub enum LighterOrderSide {
 
 /// Trigger status used by conditional order payloads.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -604,14 +609,14 @@ pub enum LighterTriggerStatus {
 
 /// Trade type used by REST and WebSocket trade payloads.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -633,7 +638,7 @@ pub enum LighterTradeType {
 ///
 /// Numeric values are part of the wire format and must match the venue spec.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterOrderType {
@@ -696,7 +701,7 @@ impl TryFrom<OrderType> for LighterOrderType {
 
 /// Lighter time-in-force as encoded in the venue's binary order payload.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterTimeInForce {
@@ -710,7 +715,7 @@ pub enum LighterTimeInForce {
 
 /// Lighter grouped-order relationship type.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterGroupingType {
@@ -722,15 +727,15 @@ pub enum LighterGroupingType {
 
 /// Lighter's action when an order would self-trade.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumString,
     Serialize_repr,
     Deserialize_repr,
@@ -747,15 +752,15 @@ pub enum LighterSelfTradeBehaviorMode {
 
 /// Lighter's account scope for self-trade prevention.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumString,
     Serialize_repr,
     Deserialize_repr,
@@ -770,7 +775,7 @@ pub enum LighterSelfTradeEqualityMode {
 
 /// Lighter cancel-all-orders time-in-force.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterCancelAllTimeInForce {
@@ -781,7 +786,7 @@ pub enum LighterCancelAllTimeInForce {
 
 /// Lighter asset margin mode.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterAssetMarginMode {
@@ -791,7 +796,7 @@ pub enum LighterAssetMarginMode {
 
 /// Lighter asset route type.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterAssetRouteType {
@@ -801,7 +806,7 @@ pub enum LighterAssetRouteType {
 
 /// Lighter position margin mode.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterPositionMarginMode {
@@ -811,7 +816,7 @@ pub enum LighterPositionMarginMode {
 
 /// Lighter isolated-margin update direction.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterMarginUpdateDirection {
@@ -827,7 +832,7 @@ pub enum LighterMarginUpdateDirection {
 /// [`Self::Unknown`] rather than silently misclassified. This type is a
 /// classification of the raw `account_type` byte, not a wire representation, so
 /// it is not serialized.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LighterAccountTier {
     Standard,
     Premium,
@@ -912,7 +917,7 @@ pub fn order_side_from_is_ask(is_ask: bool) -> OrderSide {
 /// These are the `tx_type` values the venue accepts on `sendTx` / `sendTxBatch`.
 /// Numeric values are wire-format and must match the venue spec.
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, Serialize_repr, Deserialize_repr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, Serialize_repr, Deserialize_repr,
 )]
 #[repr(u8)]
 pub enum LighterTxType {
@@ -956,9 +961,14 @@ pub enum LighterTxType {
     L1SetSystemConfig = 38,
     ForceBurnShares = 40,
     UpdateAccountConfig = 41,
+    UpdateAccountAssetConfig = 42,
     StrategyTransfer = 43,
     UpdateMarketConfig = 44,
     ApproveIntegrator = 45,
+    BinaryOptionsOperatorCreateMarket = 49,
+    BinaryOptionsOperatorSettleMarket = 50,
+    BinaryOptionsOperatorUpdateMarket = 52,
+    ChangeEcdsaPubKey = 54,
 }
 
 #[cfg(test)]
@@ -1423,6 +1433,19 @@ mod tests {
             serde_json::to_string(&LighterTxType::UpdateMarketConfig).unwrap(),
             "44",
         );
+    }
+
+    #[rstest]
+    #[case(42, LighterTxType::UpdateAccountAssetConfig)]
+    #[case(49, LighterTxType::BinaryOptionsOperatorCreateMarket)]
+    #[case(50, LighterTxType::BinaryOptionsOperatorSettleMarket)]
+    #[case(52, LighterTxType::BinaryOptionsOperatorUpdateMarket)]
+    #[case(54, LighterTxType::ChangeEcdsaPubKey)]
+    fn test_tx_type_discriminant(#[case] discriminant: u8, #[case] kind: LighterTxType) {
+        let wire = discriminant.to_string();
+        assert_eq!(kind as u8, discriminant);
+        assert_eq!(serde_json::to_string(&kind).unwrap(), wire);
+        assert_eq!(serde_json::from_str::<LighterTxType>(&wire).unwrap(), kind);
     }
 
     fn lighter_bar_type(

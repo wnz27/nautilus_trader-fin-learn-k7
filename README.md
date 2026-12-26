@@ -16,10 +16,10 @@
 
 | Platform           | Rust    | Python    |
 | :----------------- | :------ | :-------- |
-| `Linux (x86_64)`   | 1.100.0 | 3.13-3.15 |
-| `Linux (ARM64)`    | 1.100.0 | 3.13-3.15 |
-| `macOS (ARM64)`    | 1.100.0 | 3.13-3.15 |
-| `Windows (x86_64)` | 1.100.0 | 3.13-3.15 |
+| `Linux (x86_64)`   | 1.100.1 | 3.13-3.15 |
+| `Linux (ARM64)`    | 1.100.1 | 3.13-3.15 |
+| `macOS (ARM64)`    | 1.100.1 | 3.13-3.15 |
+| `Windows (x86_64)` | 1.100.1 | 3.13-3.15 |
 
 - **Docs**: <https://nautilustrader.io/docs/>
 - **Website**: <https://nautilustrader.io>
@@ -106,18 +106,20 @@ The following integrations are available or planned; see [docs/integrations/](ht
 
 | Name                                                       | ID                    | Type                    | Status                                               | Docs                                              |
 | :--------------------------------------------------------- | :-------------------- | :---------------------- | :--------------------------------------------------- | :------------------------------------------------ |
+| [Aperiodic](https://aperiodic.io/?ref=nautilus)            | `APERIODIC`           | Data Provider           | ![Beta](https://img.shields.io/badge/beta-yellow)    | [Guide](docs/integrations/aperiodic.md)           |
 | [AX Exchange](https://architect.exchange)                  | `AX`                  | Derivatives Exchange    | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/architect_ax.md)        |
 | [Betfair](https://betfair.com)                             | `BETFAIR`             | Sports Betting Exchange | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/betfair.md)             |
 | [Binance](https://binance.com)                             | `BINANCE`             | Crypto Exchange (CEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/binance.md)             |
 | [Blockchain](docs/integrations/blockchain.md)              | `BLOCKCHAIN`          | DeFi Data Provider      | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/blockchain.md)          |
 | [Bybit](https://www.bybit.com)                             | `BYBIT`               | Crypto Exchange (CEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/bybit.md)               |
-| [CoinAPI](https://www.coinapi.io/?ref=nautilus)            | `COINAPI`             | Data Provider           | ![status](https://img.shields.io/badge/beta-yellow)  | [Guide](docs/integrations/coinapi.md)             |
+| [CoinAPI](https://www.coinapi.io/?ref=nautilus)            | `COINAPI`             | Data Provider           | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/coinapi.md)             |
 | [Coinbase](https://coinbase.com)                           | `COINBASE`            | Crypto Exchange (CEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/coinbase.md)            |
 | [Databento](https://databento.com)                         | `DATABENTO`           | Data Provider           | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/databento.md)           |
 | [Deribit](https://www.deribit.com)                         | `DERIBIT`             | Crypto Exchange (CEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/deribit.md)             |
 | [Derive](https://www.derive.xyz)                           | `DERIVE`              | Crypto Exchange (DEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/derive.md)              |
 | [dYdX](https://dydx.trade)                                 | `DYDX`                | Crypto Exchange (DEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/dydx.md)                |
-| [FinFeed](https://www.finfeedapi.com/?ref=nautilus)        | `FINFEED`             | Data Provider           | ![status](https://img.shields.io/badge/beta-yellow)  | [Guide](docs/integrations/finfeed.md)             |
+| [FinFeed](https://www.finfeedapi.com/?ref=nautilus)        | `FINFEED`             | Data Provider           | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/finfeed.md)             |
+| [GridNews](https://www.gridnews.io/?ref=nautilus)          | `GRIDNEWS`            | Data Provider           | ![status](https://img.shields.io/badge/beta-yellow)  | [Guide](docs/integrations/gridnews.md)            |
 | [Hyperliquid](https://hyperliquid.xyz)                     | `HYPERLIQUID`         | Crypto Exchange (DEX)   | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/hyperliquid.md)         |
 | [Interactive Brokers](https://www.interactivebrokers.com)  | `INTERACTIVE_BROKERS` | Brokerage (multi-venue) | ![status](https://img.shields.io/badge/stable-green) | [Guide](docs/integrations/interactive_brokers.md) |
 | [Kalshi](https://kalshi.com)                               | `KALSHI`              | Prediction Market (CEX) | ![status](https://img.shields.io/badge/beta-yellow)  | [Guide](docs/integrations/kalshi.md)              |
@@ -197,7 +199,7 @@ or email <security@nautechsystems.io> (PGP key available on request).
 See the following for details:
 
 - [Security Policy](SECURITY.md): scope, coordinated disclosure, and step-by-step release verification.
-- [Security Architecture](docs/developer_guide/security.md): the release supply chain from build to publication.
+- [Security Architecture](docs/developer_guide/security.md): release integrity and runtime security boundaries.
 - [Responsible Disclosure](https://nautilustrader.io/security/responsible-disclosure/): full disclosure policy.
 - [Supply Chain Security](https://nautilustrader.io/security/supply-chain/): full supply chain policy.
 - [CI/CD security](.github/OVERVIEW.md#security): GitHub Actions security controls.

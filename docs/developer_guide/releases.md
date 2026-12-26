@@ -229,7 +229,12 @@ The project maintains two version numbers:
 | `python/pyproject.toml`  | Python package |
 | `Cargo.toml` (workspace) | Rust crates    |
 
-These are bumped independently. The Python version drives the `v<python-version>` release tag. Versions ending
+The crate and Python package versions change independently. Keep `NAUTILUS_VERSION` in
+`crates/core/build.rs` equal to the version checked into `python/pyproject.toml`, including any
+prerelease suffix. Run `make check-package-version` before building the extension. The check
+allows build suffixes, so also verify that the prerelease suffix matches exactly.
+
+The Python version drives the `v<python-version>` release tag. Versions ending
 in `aN`, `bN`, or `rcN` create a GitHub pre-release. Final versions create a normal release.
 
 ## Crates.io publishing
@@ -249,12 +254,17 @@ Enable Trusted Publishing Only for crates after their trusted publisher is confi
 have never been published still need an initial manual publish before crates.io allows the trusted
 publisher configuration.
 
-Do not use `cargo publish --workspace` for CI releases. The release job runs
-`scripts/ci/publish-cargo-crates.sh`, which:
+The release job runs `scripts/ci/publish-cargo-crates.sh` with an explicit list of publishable crates.
+For a new release, it passes all missing versions to a single `cargo publish` invocation. Cargo
+packages the selected workspace dependencies together before their new versions enter crates.io,
+where the three-day cooldown would reject them during separate publish invocations. Preflight
+rehearses the same package selection and checks a consumer built from the packaged crates.
 
-- Publishes crates one at a time in dependency order.
-- Skips versions already present on crates.io.
-- Waits for each new version to appear in the crates.io API and sparse index before publishing dependents.
+The script skips versions already present on crates.io and verifies that every planned version appears
+in the crates.io API and sparse index. After a failed batch, it checks the pending versions again and
+retries those still missing. Confirmed versions stay out of later attempts in the same run. If a remaining
+crate depends on a version uploaded by an earlier attempt, Cargo can reject that dependency while it is
+inside the cooldown. Resume after the dependency clears the cooldown.
 
 The script fails before uploading if a publishable crate depends on a local `publish = false` crate
 absent from crates.io. Optional local dependencies also block publication because a public feature
@@ -275,11 +285,13 @@ Wrong trusted-publishing repositories and checksum or sparse-index mismatches al
 ### Pre-release (on `develop`)
 
 - [ ] Finalize `RELEASES.md`: review all items, remove empty sections
-- [ ] Ensure versions are set in `python/pyproject.toml` and the `Cargo.toml` workspace
+- [ ] Check the Python package and workspace crate [versions](#versioning) and run `make check-package-version`
 - [ ] Ensure crates.io Trusted Publishing is configured for every crate that CI publishes:
   `bash scripts/ci/check-crates-io-trusted-publishing.sh`
 - [ ] Run `make check-features` locally on the final release candidate
 - [ ] Run `make check-docsrs` locally on the final release candidate
+- [ ] For runtime changes that affect live callback scheduling, fan-out, or storage, run the
+  [live callback soak test](testing.md#live-callback-soak-tests)
 - [ ] Ensure all CI checks pass on `develop`
 
 ### Release
@@ -310,7 +322,8 @@ Wrong trusted-publishing repositories and checksum or sparse-index mismatches al
 - [ ] Update the release date in `RELEASES.md` for the published version
 - [ ] Add horizontal separator `---` below the completed release
 - [ ] Add the next version template at the top of `RELEASES.md` (see below)
-- [ ] Bump `python/pyproject.toml` version to the next release number
+- [ ] Set the next release version in `python/pyproject.toml` and `NAUTILUS_VERSION` in `crates/core/build.rs`
+- [ ] Run `make check-package-version`
 - [ ] Bump crate versions in tutorial and how-to `Cargo.toml` snippets
   (`docs/concepts/rust.md`, `docs/how_to/run_rust_backtest.md`,
   `docs/how_to/run_rust_live_trading.md`)

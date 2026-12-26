@@ -35,6 +35,7 @@ use rust_decimal::Decimal;
 use ustr::Ustr;
 
 use crate::{
+    cache::Cache,
     clock::Clock,
     generators::{client_order_id::ClientOrderIdGenerator, order_list_id::OrderListIdGenerator},
 };
@@ -119,6 +120,20 @@ impl OrderFactory {
         self.order_list_id_generator.count()
     }
 
+    /// Restores the ID generator counts from the order and order list IDs in the cache.
+    ///
+    /// Each count continues from the highest sequence that matches this factory's ID format and
+    /// its trader and strategy tags, whichever strategy owns the order. A count never moves
+    /// backwards.
+    pub fn restore_id_counts(&mut self, cache: &Cache) {
+        let client_order_ids = cache.iter_client_order_ids(None, None, None, None);
+        self.order_id_generator.restore_count(client_order_ids);
+
+        let order_lists = cache.order_lists(None, None, None, None);
+        let order_list_ids = order_lists.into_iter().map(|order_list| order_list.id);
+        self.order_list_id_generator.restore_count(order_list_ids);
+    }
+
     /// Generates a new client order ID.
     pub fn generate_client_order_id(&mut self) -> ClientOrderId {
         self.order_id_generator.generate()
@@ -191,11 +206,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = MarketOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -287,11 +304,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = LimitOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -389,11 +408,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = StopMarketOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -497,11 +518,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = StopLimitOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -589,11 +612,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = MarketToLimitOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -685,11 +710,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = MarketIfTouchedOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -792,11 +819,13 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
             Some(client_order_id)
         };
+
         let order = LimitIfTouchedOrder::new_checked(
             self.trader_id,
             self.strategy_id,
@@ -905,6 +934,7 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
@@ -1033,6 +1063,7 @@ impl OrderFactory {
         client_order_id: Option<ClientOrderId>,
     ) -> anyhow::Result<OrderAny> {
         let client_order_id = client_order_id.unwrap_or_else(|| self.generate_client_order_id());
+
         let exec_spawn_id: Option<ClientOrderId> = if exec_algorithm_id.is_none() {
             None
         } else {
@@ -1112,7 +1143,6 @@ impl OrderFactory {
 
         let order_list_id = self.generate_order_list_id();
         let order_ids: Vec<ClientOrderId> = orders.iter().map(OrderAny::client_order_id).collect();
-
         for order in orders.iter_mut() {
             order.set_order_list_id(order_list_id);
         }
@@ -1777,23 +1807,24 @@ pub mod tests {
             ContingencyType, OrderSide, OrderType, TimeInForce, TrailingOffsetType, TriggerType,
         },
         identifiers::{
-            ClientOrderId, ExecAlgorithmId, InstrumentId, OrderListId,
+            ClientOrderId, ExecAlgorithmId, InstrumentId, OrderListId, StrategyId,
             stubs::{strategy_id_ema_cross, trader_id},
         },
-        orders::Order,
-        types::Price,
+        orders::{Order, OrderList, builder::OrderTestBuilder},
+        types::{Price, Quantity},
     };
     use rstest::{fixture, rstest};
     use rust_decimal::Decimal;
     use ustr::Ustr;
 
-    use crate::{clock::VirtualClock, factories::OrderFactory};
+    use crate::{cache::Cache, clock::VirtualClock, factories::OrderFactory};
 
     #[fixture]
     pub fn order_factory() -> OrderFactory {
         let trader_id = trader_id();
         let strategy_id = strategy_id_ema_cross();
         let clock = Rc::new(RefCell::new(VirtualClock::new()));
+
         OrderFactory::new(
             trader_id,
             strategy_id,
@@ -1866,11 +1897,82 @@ pub mod tests {
         );
     }
 
+    #[rstest]
+    #[case::contiguous("EMACross-001", &["001-001-1", "001-001-2"], 2)]
+    #[case::gaps("EMACross-001", &["001-001-3", "001-001-10", "001-001-9"], 10)]
+    #[case::reconciled_as_external("EXTERNAL", &["001-001-4"], 4)]
+    #[case::other_tags("EMACross-002", &["001-002-5", "002-001-6", "001-0011-7"], 0)]
+    fn test_restore_id_counts_continues_from_highest_cached_sequence(
+        mut order_factory: OrderFactory,
+        #[case] strategy_id: StrategyId,
+        #[case] suffixes: &[&str],
+        #[case] expected: usize,
+    ) {
+        let mut cache = Cache::default();
+        let instrument_id = InstrumentId::from("AUD/USD.SIM");
+
+        for suffix in suffixes {
+            let client_order_id = ClientOrderId::from(format!("O-19700101-000000-{suffix}"));
+            let order_list_id = OrderListId::from(format!("OL-19700101-000000-{suffix}").as_str());
+            let order = OrderTestBuilder::new(OrderType::Market)
+                .strategy_id(strategy_id)
+                .instrument_id(instrument_id)
+                .client_order_id(client_order_id)
+                .order_list_id(order_list_id)
+                .quantity(Quantity::from(1))
+                .build();
+
+            let order_list = OrderList::new(
+                order_list_id,
+                instrument_id,
+                strategy_id,
+                vec![client_order_id],
+                UnixNanos::default(),
+            );
+
+            cache.add_order(order, None, None, false).unwrap();
+            cache.add_order_list(order_list).unwrap();
+        }
+
+        order_factory.restore_id_counts(&cache);
+
+        let counts = (
+            order_factory.client_order_id_count(),
+            order_factory.order_list_id_count(),
+        );
+
+        let client_order_id = order_factory.generate_client_order_id();
+        let order_list_id = order_factory.generate_order_list_id();
+
+        let next = expected + 1;
+        assert_eq!(counts, (expected, expected));
+        assert_eq!(
+            client_order_id,
+            ClientOrderId::from(format!("O-19700101-000000-001-001-{next}"))
+        );
+        assert_eq!(
+            order_list_id,
+            OrderListId::from(format!("OL-19700101-000000-001-001-{next}").as_str())
+        );
+    }
+
+    #[rstest]
+    fn test_restore_id_counts_never_lowers_counts(mut order_factory: OrderFactory) {
+        order_factory.set_client_order_id_count(7);
+        order_factory.set_order_list_id_count(9);
+
+        order_factory.restore_id_counts(&Cache::default());
+
+        assert_eq!(order_factory.client_order_id_count(), 7);
+        assert_eq!(order_factory.order_list_id_count(), 9);
+    }
+
     #[fixture]
     pub fn order_factory_with_uuids() -> OrderFactory {
         let trader_id = trader_id();
         let strategy_id = strategy_id_ema_cross();
         let clock = Rc::new(RefCell::new(VirtualClock::new()));
+
         OrderFactory::new(
             trader_id,
             strategy_id,
@@ -1887,6 +1989,7 @@ pub mod tests {
         let trader_id = trader_id();
         let strategy_id = strategy_id_ema_cross();
         let clock = Rc::new(RefCell::new(VirtualClock::new()));
+
         OrderFactory::new(
             trader_id,
             strategy_id,
@@ -1903,6 +2006,7 @@ pub mod tests {
         let trader_id = trader_id();
         let strategy_id = strategy_id_ema_cross();
         let clock = Rc::new(RefCell::new(VirtualClock::new()));
+
         OrderFactory::new(
             trader_id,
             strategy_id,
@@ -1949,35 +2053,42 @@ pub mod tests {
     }
 
     #[rstest]
-    fn test_market_order(mut order_factory: OrderFactory) {
+    #[case::reduce_only(true, false)]
+    #[case::quote_quantity(false, true)]
+    fn test_market_order(
+        mut order_factory: OrderFactory,
+        #[case] reduce_only: bool,
+        #[case] quote_quantity: bool,
+    ) {
+        let tags = [Ustr::from("entry")];
         let market_order = order_factory.market(
             InstrumentId::from("BTCUSDT.BINANCE"),
             OrderSide::Buy,
             100.into(),
-            Some(TimeInForce::Gtc),
-            Some(false),
-            Some(false),
+            Some(TimeInForce::Ioc),
+            Some(reduce_only),
+            Some(quote_quantity),
             None,
             None,
-            None,
+            Some(tags.to_vec()),
             None,
         );
-        // TODO: Add additional polymorphic getters
+
         assert_eq!(market_order.instrument_id(), "BTCUSDT.BINANCE".into());
         assert_eq!(market_order.order_side(), OrderSide::Buy);
         assert_eq!(market_order.quantity(), 100.into());
-        // assert_eq!(market_order.time_in_force(), TimeInForce::Gtc);
-        // assert!(!market_order.is_reduce_only);
-        // assert!(!market_order.is_quote_quantity);
+        assert_eq!(market_order.time_in_force(), TimeInForce::Ioc);
+        assert_eq!(market_order.is_reduce_only(), reduce_only);
+        assert_eq!(market_order.is_quote_quantity(), quote_quantity);
         assert_eq!(market_order.exec_algorithm_id(), None);
-        // assert_eq!(market_order.exec_algorithm_params(), None);
-        // assert_eq!(market_order.exec_spawn_id, None);
-        // assert_eq!(market_order.tags, None);
+        assert_eq!(market_order.exec_algorithm_params(), None);
+        assert_eq!(market_order.exec_spawn_id(), None);
+        assert_eq!(market_order.tags(), Some(tags.as_slice()));
         assert_eq!(
             market_order.client_order_id(),
             ClientOrderId::new("O-19700101-000000-001-001-1")
         );
-        // assert_eq!(market_order.order_list_id(), None);
+        assert_eq!(market_order.order_list_id(), None);
     }
 
     #[rstest]

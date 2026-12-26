@@ -28,6 +28,10 @@ const STATE_MASK: u8 = !STOP_REQUESTED;
 #[repr(u8)]
 #[cfg_attr(
     feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.live")
+)]
+#[cfg_attr(
+    feature = "python",
     pyo3::pyclass(
         frozen,
         eq,
@@ -36,10 +40,6 @@ const STATE_MASK: u8 = !STOP_REQUESTED;
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE",
     )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.live")
 )]
 pub enum NodeState {
     #[default]
@@ -136,6 +136,7 @@ impl LiveNodeHandle {
     }
 
     pub(crate) fn set_starting(&self) {
+        self.metrics.clear_final_drain();
         self.set_state(NodeState::Starting);
     }
 
@@ -188,7 +189,7 @@ impl LiveNodeHandle {
         self.state().is_running()
     }
 
-    /// Returns a by-value snapshot of `LiveNode::run` dispatch metrics after startup.
+    /// Returns a by-value snapshot of the runner's metrics and final drain progress.
     #[must_use]
     pub fn metrics_snapshot(&self) -> RunnerMetricsSnapshot {
         self.metrics.snapshot()
@@ -215,5 +216,126 @@ impl EngineConnectionStatus {
             Self::StopRequested => Some("Stop signal received during startup"),
             Self::ShutdownRequested => Some("Shutdown signal received during startup"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::*;
+
+    #[rstest]
+    #[case(0, NodeState::Idle, false)]
+    #[case(1, NodeState::Starting, false)]
+    #[case(2, NodeState::Running, true)]
+    #[case(3, NodeState::ShuttingDown, false)]
+    #[case(4, NodeState::Stopped, false)]
+    fn test_node_state_discriminant_and_running_status(
+        #[case] value: u8,
+        #[case] state: NodeState,
+        #[case] running: bool,
+    ) {
+        assert_eq!(NodeState::from_u8(value), state);
+        assert_eq!(state.as_u8(), value);
+        assert_eq!(state.is_running(), running);
+    }
+
+    #[rstest]
+    #[case(5)]
+    #[case(255)]
+    #[should_panic(expected = "Invalid NodeState value")]
+    fn test_node_state_from_u8_invalid_panics(#[case] value: u8) {
+        let _ = NodeState::from_u8(value);
+    }
+
+    #[rstest]
+    fn test_handle_initial_state_and_stop_request() {
+        let handle = LiveNodeHandle::new();
+
+        assert_eq!(handle.state(), NodeState::Idle);
+        assert!(!handle.should_stop());
+        assert!(!handle.is_running());
+        assert_eq!(handle.metrics_snapshot(), RunnerMetricsSnapshot::default());
+
+        handle.stop();
+        assert!(handle.should_stop());
+    }
+
+    #[rstest]
+    fn test_handle_stop_blocks_running_transition() {
+        let handle = LiveNodeHandle::new();
+        handle.set_starting();
+        handle.stop();
+
+        let transition = handle.try_set_running();
+
+        assert_eq!(transition, RunningTransition::StopRequested);
+        assert_eq!(handle.state(), NodeState::Starting);
+        assert!(handle.should_stop());
+        assert!(!handle.is_running());
+    }
+
+    #[rstest]
+    fn test_handle_stop_after_running_transition_remains_pending() {
+        let handle = LiveNodeHandle::new();
+        handle.set_starting();
+
+        let transition = handle.try_set_running();
+        handle.stop();
+
+        assert_eq!(transition, RunningTransition::Entered);
+        assert_eq!(handle.state(), NodeState::Running);
+        assert!(handle.should_stop());
+        assert!(handle.is_running());
+    }
+
+    #[rstest]
+    fn test_handle_node_state_transitions() {
+        let handle = LiveNodeHandle::new();
+        assert_eq!(handle.state(), NodeState::Idle);
+
+        handle.set_starting();
+        assert_eq!(handle.state(), NodeState::Starting);
+        assert!(!handle.is_running());
+
+        assert_eq!(handle.try_set_running(), RunningTransition::Entered);
+        assert_eq!(handle.state(), NodeState::Running);
+        assert!(handle.is_running());
+
+        handle.set_shutting_down();
+        assert_eq!(handle.state(), NodeState::ShuttingDown);
+        assert!(!handle.is_running());
+
+        handle.set_stopped();
+        assert_eq!(handle.state(), NodeState::Stopped);
+        assert!(!handle.is_running());
+    }
+
+    #[rstest]
+    fn test_handle_clone_shares_state_bidirectionally() {
+        let handle1 = LiveNodeHandle::new();
+        let handle2 = handle1.clone();
+
+        handle1.set_starting();
+        let transition = handle2.try_set_running();
+        handle1.stop();
+
+        assert_eq!(transition, RunningTransition::Entered);
+        assert_eq!(handle1.state(), NodeState::Running);
+        assert!(handle2.should_stop());
+    }
+
+    #[rstest]
+    fn test_handle_stop_flag_survives_non_running_state_changes() {
+        let handle = LiveNodeHandle::new();
+
+        handle.set_starting();
+        handle.stop();
+        handle.set_shutting_down();
+        handle.set_stopped();
+
+        assert_eq!(handle.state(), NodeState::Stopped);
+        assert!(handle.should_stop());
     }
 }

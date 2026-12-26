@@ -18,7 +18,7 @@
 #[cfg(test)]
 use nautilus_core::string::secret::REDACTED;
 use nautilus_core::string::secret::SecretString;
-use nautilus_live::book::DEFAULT_BOOK_SNAPSHOT_TIMEOUT_SECS;
+use nautilus_live::{book::DEFAULT_BOOK_SNAPSHOT_TIMEOUT_SECS, config::InstrumentProviderConfig};
 use nautilus_model::identifiers::AccountId;
 use nautilus_network::websocket::TransportBackend;
 use serde::{Deserialize, Serialize};
@@ -31,16 +31,16 @@ use crate::common::{
 
 /// Venue source for the shared Hyperliquid order book.
 #[derive(
-    Debug,
     Clone,
     Copy,
+    Debug,
     Default,
     PartialEq,
     Eq,
-    Serialize,
-    Deserialize,
     strum::AsRefStr,
     strum::EnumString,
+    Serialize,
+    Deserialize,
 )]
 pub enum HyperliquidBookFeed {
     /// Documented full-snapshot feed.
@@ -64,7 +64,7 @@ pub enum HyperliquidBookFeed {
 /// `l2Book` options) and escalate to a full WebSocket reconnect after
 /// `stale_stream_max_targeted_resubscribes` failed attempts. Fresh data resets the ladder. See the Hyperliquid integration guide
 /// ("Stream health and recovery") for details.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",
@@ -136,6 +136,9 @@ pub struct HyperliquidDataClientConfig {
     /// the `transport-sockudo` feature is disabled).
     #[builder(default)]
     pub transport_backend: TransportBackend,
+    /// Filters that select the data client's instrument universe.
+    #[builder(default)]
+    pub instrument_provider: InstrumentProviderConfig,
 }
 
 #[cfg(feature = "python")]
@@ -154,6 +157,7 @@ nautilus_core::impl_pyo3_config_getters!(HyperliquidDataClientConfig {
     stale_stream_recovery_cooldown_secs: u64,
     stale_stream_max_targeted_resubscribes: u32,
     book_snapshot_timeout_secs: u64,
+    instrument_provider: InstrumentProviderConfig,
 });
 
 impl Default for HyperliquidDataClientConfig {
@@ -196,7 +200,7 @@ impl HyperliquidDataClientConfig {
 }
 
 /// Configuration for the Hyperliquid execution client.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",
@@ -259,8 +263,7 @@ pub struct HyperliquidExecutionClientConfig {
     /// Zero disables backoff. Does not cap a valid `Retry-After` header.
     #[builder(default = 5000)]
     pub retry_delay_max_ms: u64,
-    /// When true, normalize order prices to 5 significant figures
-    /// before submission (Hyperliquid requirement).
+    /// When true, normalize order prices to Hyperliquid's decimal and significant-figure limits.
     #[builder(default = true)]
     pub normalize_prices: bool,
     /// Slippage buffer in basis points applied to MARKET orders and
@@ -288,6 +291,13 @@ pub struct HyperliquidExecutionClientConfig {
     /// Refreshes every third of the timeout while the execution WebSocket is active.
     /// `None` leaves the venue schedule unchanged. Shutdown stops refreshing without clearing it.
     pub scheduled_cancel_timeout_secs: Option<u64>,
+    /// Builder dexes covered alongside the default dex for perp execution and reconciliation.
+    ///
+    /// `None` keeps all builder dexes in scope (`reconciliation_dexes` derives dexes from
+    /// cached instruments or recent activity, falling back to all listed builder dexes at the
+    /// 2,000-record history cap). An empty list restricts perp coverage and unfiltered sweeps to
+    /// the default dex only.
+    pub perp_dexes: Option<Vec<String>>,
 }
 
 #[cfg(feature = "python")]
@@ -310,6 +320,7 @@ nautilus_core::impl_pyo3_config_getters!(HyperliquidExecutionClientConfig {
     ws_post_timeout_secs: u64,
     transport_backend: TransportBackend,
     scheduled_cancel_timeout_secs: Option<u64>,
+    perp_dexes: Option<Vec<String>>,
 });
 
 impl Default for HyperliquidExecutionClientConfig {
@@ -331,6 +342,10 @@ impl HyperliquidExecutionClientConfig {
             anyhow::bail!(
                 "scheduled_cancel_timeout_secs must be at least 15 and fit in milliseconds"
             );
+        }
+
+        if let Some(dexes) = &self.perp_dexes {
+            normalize_perp_dexes(dexes)?;
         }
 
         Ok(())
@@ -360,6 +375,23 @@ impl HyperliquidExecutionClientConfig {
             .clone()
             .unwrap_or_else(|| info_url(self.environment).to_string())
     }
+}
+
+pub(crate) fn normalize_perp_dexes(dexes: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut normalized = Vec::with_capacity(dexes.len());
+    for dex in dexes {
+        let trimmed = dex.trim();
+        anyhow::ensure!(
+            !trimmed.is_empty(),
+            "Execution perp_dexes entries must not be empty"
+        );
+        anyhow::ensure!(
+            !trimmed.contains(':'),
+            "Execution perp_dexes entries must be builder dex names without ':'"
+        );
+        normalized.push(trimmed.to_string());
+    }
+    Ok(normalized)
 }
 
 #[cfg(test)]
@@ -572,5 +604,39 @@ book_snapshot_timeout_secs = 4
 
         assert!(debug.contains(REDACTED));
         assert!(!debug.contains("0123456789abcdef"));
+    }
+
+    #[rstest]
+    fn test_exec_config_perp_dexes_default_and_toml() {
+        let defaults = HyperliquidExecutionClientConfig::default();
+        assert_eq!(defaults.perp_dexes, None);
+
+        let default_only: HyperliquidExecutionClientConfig =
+            toml::from_str("perp_dexes = []").unwrap();
+        assert_eq!(default_only.perp_dexes, Some(Vec::new()));
+        default_only.validate().unwrap();
+
+        let builder_dexes: HyperliquidExecutionClientConfig =
+            toml::from_str("perp_dexes = ['xyz', 'flx']").unwrap();
+        assert_eq!(
+            builder_dexes.perp_dexes,
+            Some(vec!["xyz".to_string(), "flx".to_string()])
+        );
+        builder_dexes.validate().unwrap();
+
+        let restored: HyperliquidExecutionClientConfig =
+            serde_json::from_str(&serde_json::to_string(&builder_dexes).unwrap()).unwrap();
+        assert_eq!(restored.perp_dexes, builder_dexes.perp_dexes);
+    }
+
+    #[rstest]
+    #[case::empty(vec![String::new()])]
+    #[case::whitespace(vec!["  ".to_string()])]
+    #[case::colon(vec!["xyz:XYZ100".to_string()])]
+    fn test_exec_config_perp_dexes_rejects_invalid_entries(#[case] dexes: Vec<String>) {
+        let config = HyperliquidExecutionClientConfig::builder()
+            .perp_dexes(dexes)
+            .build();
+        assert!(config.validate().is_err());
     }
 }

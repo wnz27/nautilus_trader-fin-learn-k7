@@ -161,7 +161,7 @@ impl InstrumentFilter for EventSlugFilter {
 }
 
 /// Filter that provides Gamma API query parameters for bulk filtered fetching.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct GammaQueryFilter {
     params: GetGammaMarketsParams,
 }
@@ -186,7 +186,7 @@ impl InstrumentFilter for GammaQueryFilter {
 /// [`PolymarketGammaHttpClient::request_instruments_by_event_query`](
 /// crate::http::gamma::PolymarketGammaHttpClient::request_instruments_by_event_query)
 /// for supported order fields. [`EventSlugFilter`] returns all markets from the event.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct EventQueryFilter {
     queries: Vec<(String, GetGammaMarketsParams)>,
 }
@@ -238,6 +238,7 @@ impl PredicateFilter {
     pub fn outcome(value: impl Into<String>) -> Self {
         let value: String = value.into();
         let label = format!("outcome={value}");
+
         Self::new(label, move |instrument| {
             if let InstrumentAny::BinaryOption(opt) = instrument {
                 opt.outcome.as_deref() == Some(value.as_str())
@@ -320,7 +321,7 @@ impl InstrumentFilter for PredicateFilter {
 }
 
 /// Filter that queries the Gamma events endpoint with full params.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct EventParamsFilter {
     params: GetGammaEventsParams,
 }
@@ -339,7 +340,7 @@ impl InstrumentFilter for EventParamsFilter {
 }
 
 /// Filter that uses the Gamma public search endpoint.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct SearchFilter {
     params: GetSearchParams,
 }
@@ -368,7 +369,7 @@ impl InstrumentFilter for SearchFilter {
 }
 
 /// Filter that queries markets by tag ID.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct TagFilter {
     inner: GammaQueryFilter,
 }
@@ -416,6 +417,7 @@ impl NewMarketPredicateFilter {
     pub fn keyword(keyword: impl Into<String>) -> Self {
         let kw = keyword.into().to_lowercase();
         let label = format!("keyword={kw}");
+
         Self::new(label, move |nm| {
             nm.question.to_lowercase().contains(&kw) || nm.description.to_lowercase().contains(&kw)
         })
@@ -539,6 +541,7 @@ mod tests {
     ) {
         let mut instrument =
             stub_binary_option_with_expiration(Some("Yes"), UnixNanos::from(1_000_000));
+
         if let (Some(closed), InstrumentAny::BinaryOption(binary)) = (closed, &mut instrument) {
             set_market_closed(binary, closed);
         }

@@ -33,7 +33,7 @@ use super::metrics::{RunnerMetricsDelta, RunnerMetricsSnapshot};
     feature = "python",
     pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 #[serde(deny_unknown_fields)]
 pub struct QueueMonitorConfig {
     /// Queue depth that triggers a backlogged state.
@@ -84,17 +84,7 @@ pub(crate) const SYSTEM_CHANNELS: [SystemChannel; 5] = [
     SystemChannel::DataCommands,
 ];
 
-pub(crate) const fn system_channel_index(channel: SystemChannel) -> usize {
-    match channel {
-        SystemChannel::TimeEvents => 0,
-        SystemChannel::ExecEvents => 1,
-        SystemChannel::ExecCommands => 2,
-        SystemChannel::DataEvents => 3,
-        SystemChannel::DataCommands => 4,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QueueStateTransition {
     pub channel: SystemChannel,
     pub condition: QueueCondition,
@@ -130,10 +120,9 @@ impl QueueMonitor {
         self.previous_snapshot = snapshot;
         let mut transitions = Vec::new();
 
-        for channel in SYSTEM_CHANNELS {
+        for (channel, state) in SYSTEM_CHANNELS.into_iter().zip(&mut self.states) {
             let queue_depth = channel_queue_depth(snapshot, channel);
             let (dispatched, mean_dispatch_ns) = delta.channel_dispatch_stats(channel);
-            let state = &mut self.states[system_channel_index(channel)];
 
             if let Some(queue_state) = condition_transition(
                 &mut state.backlogged,
@@ -173,7 +162,7 @@ impl QueueMonitor {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct QueueChannelState {
     slow: bool,
     backlogged: bool,

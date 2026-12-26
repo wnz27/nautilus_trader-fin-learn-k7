@@ -29,6 +29,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
 use futures_util::FutureExt;
 use http::Method;
+use nautilus_cryptography::providers::cryptographic_provider;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1294,13 +1295,14 @@ fn run_tls_child(test: &str, envs: &[(&str, Option<&str>)]) -> String {
 #[cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))]
 fn tls_server_config() -> Option<Arc<rustls::ServerConfig>> {
     let directory = std::path::PathBuf::from(std::env::var_os(TLS_CHILD)?);
-    nautilus_cryptography::providers::install_cryptographic_provider();
     let cert =
         rustls::pki_types::CertificateDer::from(std::fs::read(directory.join("cert.der")).unwrap());
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(
         std::fs::read(directory.join("key.der")).unwrap(),
     );
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder_with_provider(cryptographic_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key.into())
         .unwrap();
@@ -1685,15 +1687,16 @@ async fn decoded_body_drops_encoding_and_wire_length_headers(#[case] payload: &'
 }
 
 #[rstest]
-#[case::at_decompressed_cap(4096, true)]
-#[case::above_decompressed_cap(4095, false)]
+#[case::at_decompressed_cap(Some(4096), true)]
+#[case::above_decompressed_cap(Some(4095), false)]
+#[case::inherits_wire_cap(None, false)]
 #[tokio::test]
-async fn decompression_is_bounded_by_max_decompressed_bytes_not_wire_limit(
-    #[case] max_decompressed_bytes: usize,
+async fn decompression_enforces_configured_or_inherited_limit(
+    #[case] max_decompressed_bytes: Option<usize>,
     #[case] accepted: bool,
 ) {
     // A compressed body within the wire limit can legitimately decode beyond it (Tardis serves
-    // all-symbol instrument lists of hundreds of MB this way), so only the decompressed cap applies
+    // all-symbol instrument lists of hundreds of MB this way) when an explicit decoded cap permits it
     let max_response_bytes = 1024;
     let payload = vec![b'x'; 4096];
     let body = gzip(&payload);
@@ -1713,13 +1716,13 @@ async fn decompression_is_bounded_by_max_decompressed_bytes_not_wire_limit(
         stream.write_all(&served).await.unwrap();
     });
 
-    let mut client = HttpClient::builder()
+    let client = HttpClient::builder()
         .use_system_proxy(false)
         .timeout_secs(3)
-        .max_decompressed_bytes(max_decompressed_bytes)
+        .max_response_bytes(max_response_bytes)
+        .maybe_max_decompressed_bytes(max_decompressed_bytes)
         .build()
         .unwrap();
-    client.client.max_response_bytes = max_response_bytes;
 
     let result = send(&client, Method::GET, format!("http://{addr}/large"), None).await;
     peer.await.unwrap();
@@ -1728,8 +1731,9 @@ async fn decompression_is_bounded_by_max_decompressed_bytes_not_wire_limit(
         assert_eq!(result.unwrap().body.as_ref(), payload.as_slice());
     } else {
         let error = result.unwrap_err();
+        let decompressed_limit = max_decompressed_bytes.unwrap_or(max_response_bytes);
         assert!(
-            matches!(error, HttpClientError::Error(ref message) if message.contains(&format!("decompressed HTTP response body exceeds maximum of {max_decompressed_bytes} bytes"))),
+            matches!(error, HttpClientError::Error(ref message) if message.contains(&format!("decompressed HTTP response body exceeds maximum of {decompressed_limit} bytes"))),
             "{error:?}"
         );
     }
@@ -1990,11 +1994,16 @@ async fn certs_dir_presents_client_certificate_over_https(
         .unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(client_cert.der().clone()).unwrap();
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .unwrap();
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        cryptographic_provider(),
+    )
+    .build()
+    .unwrap();
     let key = rustls::pki_types::PrivatePkcs8KeyDer::from(server_key.serialize_der());
-    let mut config = rustls::ServerConfig::builder()
+    let mut config = rustls::ServerConfig::builder_with_provider(cryptographic_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(vec![server_cert.der().clone()], key.into())
         .unwrap();

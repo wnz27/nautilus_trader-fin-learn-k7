@@ -25,7 +25,7 @@ use ustr::Ustr;
 use crate::common::{enums::TardisExchange, parse::deserialize_uppercase};
 
 /// Represents a single level in the order book (bid or ask).
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BookLevel {
     /// The price at this level.
     pub price: Decimal,
@@ -34,7 +34,7 @@ pub struct BookLevel {
 }
 
 /// Represents a Tardis WebSocket message for book changes.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookChangeMsg {
     /// The symbol as provided by the exchange.
@@ -57,7 +57,7 @@ pub struct BookChangeMsg {
 }
 
 /// Represents a Tardis WebSocket message for book snapshots.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookSnapshotMsg {
     /// The symbol as provided by the exchange.
@@ -84,7 +84,7 @@ pub struct BookSnapshotMsg {
 }
 
 /// Represents a Tardis WebSocket message for trades.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 #[serde(rename_all = "camelCase")]
 pub struct TradeMsg {
@@ -110,7 +110,7 @@ pub struct TradeMsg {
 }
 
 /// Derivative instrument ticker info sourced from real-time ticker & instrument channels.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DerivativeTickerMsg {
     /// The symbol as provided by the exchange.
@@ -150,7 +150,7 @@ pub struct DerivativeTickerMsg {
 
 /// Option summary info sourced from the options instrument channel, carrying exchange-provided
 /// greeks, implied volatilities, mark and underlying prices, and best bid/ask for a single option.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptionSummaryMsg {
     /// The symbol as provided by the exchange.
@@ -226,7 +226,7 @@ pub struct OptionSummaryMsg {
 /// Trades data in aggregated form, known as OHLC, candlesticks, klines etc. Not only most common
 /// time based aggregation is supported, but volume and tick count based as well. Bars are computed
 /// from tick-by-tick raw trade data, if in given interval no trades happened, there is no bar produced.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BarMsg {
     /// The symbol as provided by the exchange.
@@ -273,7 +273,7 @@ pub struct BarMsg {
 
 /// Message that marks events when real-time WebSocket connection that was used to collect the
 /// historical data got disconnected.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisconnectMsg {
     /// The exchange ID.
@@ -288,7 +288,7 @@ pub struct DisconnectMsg {
 /// tokens, so deserializing one directly requires borrowed input such as `serde_json::from_str`
 /// or `serde_json::from_slice`.
 #[allow(missing_docs)]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "snake_case", tag = "type")]
 pub enum WsMessage {
     BookChange(BookChangeMsg),
@@ -385,8 +385,8 @@ mod tests {
         let json_data = load_test_json("book_change.json");
         let message: BookChangeMsg = serde_json::from_str(&json_data).unwrap();
 
-        assert_eq!(message.symbol, "XBTUSD");
-        assert_eq!(message.exchange, TardisExchange::Bitmex);
+        assert_eq!(message.symbol, "BTC-PERPETUAL");
+        assert_eq!(message.exchange, TardisExchange::Deribit);
         assert!(!message.is_snapshot);
         assert!(message.bids.is_empty());
         assert_eq!(message.asks.len(), 1);
@@ -406,8 +406,8 @@ mod tests {
     fn test_parse_book_change_message_skips_empty_book_levels() {
         let json_data = r#"{
             "type": "book_change",
-            "symbol": "XBTUSD",
-            "exchange": "bitmex",
+            "symbol": "BTC-PERPETUAL",
+            "exchange": "deribit",
             "isSnapshot": false,
             "bids": [{"price": 7984, "amount": 100}, {}],
             "asks": [{}],
@@ -433,8 +433,8 @@ mod tests {
         let json_data = format!(
             r#"{{
                 "type": "book_change",
-                "symbol": "XBTUSD",
-                "exchange": "bitmex",
+                "symbol": "BTC-PERPETUAL",
+                "exchange": "deribit",
                 "isSnapshot": false,
                 "bids": {bids},
                 "asks": [],
@@ -453,8 +453,8 @@ mod tests {
         let json_data = load_test_json("book_snapshot.json");
         let message: BookSnapshotMsg = serde_json::from_str(&json_data).unwrap();
 
-        assert_eq!(message.symbol, "XBTUSD");
-        assert_eq!(message.exchange, TardisExchange::Bitmex);
+        assert_eq!(message.symbol, "BTC-PERPETUAL");
+        assert_eq!(message.exchange, TardisExchange::Deribit);
         assert_eq!(message.name, "book_snapshot_2_50ms");
         assert_eq!(message.depth, 2);
         assert_eq!(message.interval, 50);
@@ -524,8 +524,8 @@ mod tests {
         let json_data = load_test_json("trade.json");
         let message: TradeMsg = serde_json::from_str(&json_data).unwrap();
 
-        assert_eq!(message.symbol, "XBTUSD");
-        assert_eq!(message.exchange, TardisExchange::Bitmex);
+        assert_eq!(message.symbol, "BTC-PERPETUAL");
+        assert_eq!(message.exchange, TardisExchange::Deribit);
         assert_eq!(
             message.id,
             Some("282a0445-0e3a-abeb-f403-11003204ea1b".to_string())
@@ -600,8 +600,8 @@ mod tests {
         let json_data = load_test_json("bar.json");
         let message: BarMsg = serde_json::from_str(&json_data).unwrap();
 
-        assert_eq!(message.symbol, "XBTUSD");
-        assert_eq!(message.exchange, TardisExchange::Bitmex);
+        assert_eq!(message.symbol, "BTC-PERPETUAL");
+        assert_eq!(message.exchange, TardisExchange::Deribit);
         assert_eq!(message.name, "trade_bar_10000ms");
         assert_eq!(message.interval, 10_000);
         assert_eq!(message.open, dec!(7623.5));
@@ -676,8 +676,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case(r#"{"type":"quote","symbol":"XBTUSD"}"#, "unknown variant `quote`")]
-    #[case(r#"{"symbol":"XBTUSD"}"#, "missing field `type`")]
+    #[case(r#"{"type":"quote","symbol":"BTCUSD"}"#, "unknown variant `quote`")]
+    #[case(r#"{"symbol":"BTCUSD"}"#, "missing field `type`")]
     fn test_decode_ws_message_rejects_invalid_type(#[case] text: &str, #[case] expected: &str) {
         let error = decode_ws_message(text).unwrap_err();
 

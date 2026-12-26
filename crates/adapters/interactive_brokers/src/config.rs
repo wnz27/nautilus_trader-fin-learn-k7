@@ -35,19 +35,19 @@ use crate::common::{
 };
 
 /// Market data type for switching between real-time and frozen/delayed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(
+        module = "nautilus_trader.adapters.interactive_brokers"
+    )
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
         module = "nautilus_trader.adapters.interactive_brokers",
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE"
-    )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(
-        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 #[derive(Default)]
@@ -75,20 +75,20 @@ impl From<MarketDataType> for ibapi::market_data::MarketDataType {
 }
 
 /// Configuration for Interactive Brokers data client.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass(
+        module = "nautilus_trader.adapters.interactive_brokers"
+    )
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
         module = "nautilus_trader.adapters.interactive_brokers",
         subclass,
         from_py_object
-    )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(
-        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 pub struct InteractiveBrokersDataClientConfig {
@@ -171,20 +171,20 @@ impl Default for InteractiveBrokersDataClientConfig {
 }
 
 /// Configuration for Interactive Brokers execution client.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass(
+        module = "nautilus_trader.adapters.interactive_brokers"
+    )
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
         module = "nautilus_trader.adapters.interactive_brokers",
         subclass,
         from_py_object
-    )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(
-        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 pub struct InteractiveBrokersExecutionClientConfig {
@@ -232,19 +232,19 @@ impl Default for InteractiveBrokersExecutionClientConfig {
 }
 
 /// Symbology method for converting between IB contracts and Nautilus instrument IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(
+        module = "nautilus_trader.adapters.interactive_brokers"
+    )
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
         module = "nautilus_trader.adapters.interactive_brokers",
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE"
-    )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(
-        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 #[derive(Default)]
@@ -259,20 +259,20 @@ pub enum SymbologyMethod {
 }
 
 /// Configuration for Interactive Brokers instrument provider.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass(
+        module = "nautilus_trader.adapters.interactive_brokers"
+    )
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
         module = "nautilus_trader.adapters.interactive_brokers",
         subclass,
         from_py_object
-    )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(
-        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 pub struct InteractiveBrokersInstrumentProviderConfig {
@@ -312,7 +312,7 @@ pub struct InteractiveBrokersInstrumentProviderConfig {
     ///
     /// Configuring this without the Python feature enabled is an error.
     pub filter_callable: Option<String>,
-    /// Path to cache file for persistent instrument caching (equivalent to pickle_path in Python).
+    /// Path to cache file for persistent instrument caching (equivalent to `pickle_path` in Python).
     /// If provided, instruments will be cached to disk and loaded from cache if still valid.
     pub cache_path: Option<String>,
     /// Year digits in futures IDs: 2 by default, or 1 for existing catalogs and caches.
@@ -358,19 +358,19 @@ where
 }
 
 /// Trading mode for Dockerized IB Gateway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(
+        module = "nautilus_trader.adapters.interactive_brokers"
+    )
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
         module = "nautilus_trader.adapters.interactive_brokers",
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE"
-    )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(
-        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 #[derive(Default)]
@@ -392,16 +392,16 @@ pub enum TradingMode {
 #[serde(default)]
 #[cfg_attr(
     feature = "python",
-    pyo3::pyclass(
-        module = "nautilus_trader.adapters.interactive_brokers",
-        subclass,
-        from_py_object
+    pyo3_stub_gen::derive::gen_stub_pyclass(
+        module = "nautilus_trader.adapters.interactive_brokers"
     )
 )]
 #[cfg_attr(
     feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(
-        module = "nautilus_trader.adapters.interactive_brokers"
+    pyo3::pyclass(
+        module = "nautilus_trader.adapters.interactive_brokers",
+        subclass,
+        from_py_object
     )
 )]
 pub struct DockerizedIBGatewayConfig {
@@ -747,8 +747,13 @@ mod tests {
                 "load_contracts": [{"conId": 265_598}, {"conId": 265_598}]
             }))
             .unwrap();
-        let provider =
-            Arc::new(InteractiveBrokersInstrumentProvider::new(Default::default()).unwrap());
+
+        let provider = Arc::new(
+            InteractiveBrokersInstrumentProvider::new(
+                InteractiveBrokersInstrumentProviderConfig::default(),
+            )
+            .unwrap(),
+        );
 
         let error = if execution {
             let core = ExecutionClientCore::new(

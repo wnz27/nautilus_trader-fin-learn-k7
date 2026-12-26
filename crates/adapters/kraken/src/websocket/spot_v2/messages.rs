@@ -46,7 +46,10 @@ pub enum KrakenSpotWsMessage {
         is_snapshot: bool,
     },
     Ohlc(Vec<KrakenWsOhlcData>),
-    Execution(Vec<KrakenWsExecutionData>),
+    Execution {
+        data: Vec<KrakenWsExecutionData>,
+        is_snapshot: bool,
+    },
     OrderResponse(KrakenWsOrderResponse),
     L3Snapshot(KrakenL3Snapshot),
     L3Update(KrakenL3UpdateData),
@@ -63,7 +66,7 @@ pub enum KrakenSpotWsMessage {
     Reconnected,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsRequest {
     pub method: KrakenWsMethod,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -73,7 +76,7 @@ pub struct KrakenWsRequest {
 }
 
 /// Parameters for a Kraken WebSocket request, covering both channel subscriptions and order methods.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum KrakenWsParams {
     /// Parameters for subscribe/unsubscribe channel requests.
@@ -89,7 +92,7 @@ pub enum KrakenWsParams {
 }
 
 /// Parameters for channel subscribe/unsubscribe requests.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsChannelParams {
     /// Channel to subscribe or unsubscribe.
     pub channel: KrakenWsChannel,
@@ -120,7 +123,7 @@ pub struct KrakenWsChannelParams {
 }
 
 /// Parameters for the `add_order` WebSocket method.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsAddOrderParams {
     /// Order type (limit, market, etc.).
     pub order_type: KrakenOrderType,
@@ -144,8 +147,8 @@ pub struct KrakenWsAddOrderParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_in_force: Option<KrakenTimeInForce>,
     /// Expiration timestamp for `GoodTilDate` orders. Required by Kraken whenever
-    /// `time_in_force = GTD`. Accepts an RFC3339 timestamp (`"2026-12-31T23:59:59Z"`)
-    /// or a relative duration (`"+30s"`, `"+1h"`, `"+2D"`).
+    /// `time_in_force = GTD`. An RFC3339 timestamp in whole seconds with a `Z` suffix
+    /// (`"2026-12-31T23:59:59Z"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expire_time: Option<String>,
     /// Client-assigned order ID.
@@ -173,7 +176,7 @@ pub struct KrakenWsAddOrderParams {
 }
 
 /// Parameters for the `amend_order` WebSocket method.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsAmendOrderParams {
     /// Authentication token.
     pub token: SecretString,
@@ -207,7 +210,7 @@ pub struct KrakenWsAmendOrderParams {
 }
 
 /// Parameters for the `cancel_order` WebSocket method.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsCancelOrderParams {
     /// Authentication token.
     pub token: SecretString,
@@ -220,7 +223,7 @@ pub struct KrakenWsCancelOrderParams {
 }
 
 /// Parameters for the `batch_add` WebSocket method.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsBatchAddParams {
     /// Trading pair symbol shared by all orders in the batch.
     pub symbol: String,
@@ -231,7 +234,7 @@ pub struct KrakenWsBatchAddParams {
 }
 
 /// A single order entry within a `batch_add` request.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsBatchAddOrder {
     /// Order type.
     pub order_type: KrakenOrderType,
@@ -254,7 +257,8 @@ pub struct KrakenWsBatchAddOrder {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time_in_force: Option<KrakenTimeInForce>,
     /// Expiration timestamp for `GoodTilDate` legs. Required by Kraken whenever
-    /// `time_in_force = GTD`. RFC3339 timestamp or relative duration string.
+    /// `time_in_force = GTD`. An RFC3339 timestamp in whole seconds with a `Z` suffix
+    /// (`"2026-12-31T23:59:59Z"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expire_time: Option<String>,
     /// Whether the order must be a passive post-only order.
@@ -276,7 +280,7 @@ pub struct KrakenWsBatchAddOrder {
 }
 
 /// Trigger parameters for stop/take-profit order types.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsTriggerParams {
     /// Reference price for the trigger.
     pub reference: KrakenSpotTrigger,
@@ -289,7 +293,7 @@ pub struct KrakenWsTriggerParams {
 }
 
 /// Conditional close order attached to a parent order.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsConditionalParams {
     /// Order type for the conditional leg.
     pub order_type: KrakenOrderType,
@@ -310,7 +314,7 @@ pub struct KrakenWsConditionalParams {
 }
 
 /// Response envelope for order-method WebSocket responses.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsOrderResponse {
     /// The method that triggered this response.
     pub method: KrakenWsMethod,
@@ -334,7 +338,7 @@ pub struct KrakenWsOrderResponse {
 }
 
 /// Wire shapes for order-method results.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum KrakenWsOrderResponseResult {
     /// Kraken's `batch_add` result, including an empty array.
@@ -353,7 +357,7 @@ impl KrakenWsOrderResponseResult {
 }
 
 /// Object-shaped result for an order-method response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsOrderResult {
     /// Kraken-assigned order ID.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -373,7 +377,7 @@ pub struct KrakenWsOrderResult {
 }
 
 /// Per-order outcome in a legacy `batch_add` result object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsBatchOrderResult {
     /// Whether this individual order succeeded.
     pub success: bool,
@@ -389,7 +393,7 @@ pub struct KrakenWsBatchOrderResult {
 }
 
 /// Per-order acknowledgment in Kraken's `batch_add` result array.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsBatchOrderAck {
     /// Kraken-assigned order ID when available.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -402,7 +406,7 @@ pub struct KrakenWsBatchOrderAck {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "method")]
 pub enum KrakenWsResponse {
     #[serde(rename = "pong")]
@@ -415,13 +419,13 @@ pub enum KrakenWsResponse {
     Other,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsPong {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub req_id: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsSubscribeResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,7 +439,7 @@ pub struct KrakenWsSubscribeResponse {
     pub result: Option<KrakenWsSubscriptionResult>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsUnsubscribeResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -447,14 +451,14 @@ pub struct KrakenWsUnsubscribeResponse {
     pub symbol: Option<Ustr>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsSubscriptionResult {
     pub channel: KrakenWsChannel,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsMessage {
     pub channel: KrakenWsChannel,
     #[serde(rename = "type")]
@@ -466,7 +470,7 @@ pub struct KrakenWsMessage {
     pub timestamp: Option<Timestamp>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub(crate) struct KrakenWsRawMessage {
     pub channel: KrakenWsChannel,
     #[serde(rename = "type")]
@@ -474,7 +478,7 @@ pub(crate) struct KrakenWsRawMessage {
     pub data: Vec<Box<RawValue>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsTickerData {
     pub symbol: Ustr,
     #[serde(with = "decimal")]
@@ -502,7 +506,7 @@ pub struct KrakenWsTickerData {
     pub timestamp: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsTradeData {
     pub symbol: Ustr,
     pub side: KrakenOrderSide,
@@ -515,7 +519,7 @@ pub struct KrakenWsTradeData {
     pub timestamp: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsBookData {
     pub symbol: Ustr,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -526,7 +530,7 @@ pub struct KrakenWsBookData {
     pub timestamp: Timestamp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsBookLevel {
     #[serde(with = "decimal")]
     pub price: Decimal,
@@ -534,7 +538,7 @@ pub struct KrakenWsBookLevel {
     pub qty: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsOhlcData {
     pub symbol: Ustr,
     pub interval: u32,
@@ -555,7 +559,7 @@ pub struct KrakenWsOhlcData {
 }
 
 /// Execution message from the Kraken executions channel.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsExecutionData {
     /// Execution type.
     pub exec_type: KrakenExecType,
@@ -672,14 +676,14 @@ pub struct KrakenWsExecutionData {
         with = "optional_decimal"
     )]
     pub fee_usd_equiv: Option<Decimal>,
-    /// Cancel reason (when exec_type is Canceled/Expired).
+    /// Cancel reason (when `exec_type` is Canceled/Expired).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
 /// Trigger of a stop, take-profit or trailing order on an executions frame. A frame after the
 /// order's first can carry only some of these fields.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct KrakenWsExecutionTriggers {
     /// Reference price the trigger tracks, as Kraken names it (`last` or `index`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -697,7 +701,7 @@ pub struct KrakenWsExecutionTriggers {
 }
 
 /// Fee information from execution messages.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct KrakenWsFee {
     /// Fee asset.
     pub asset: String,
@@ -726,6 +730,7 @@ mod tests {
             snap_orders: Some(true),
             snap_trades: Some(true),
         };
+
         let cancel = KrakenWsCancelOrderParams {
             token: SecretString::from("cancel-token-value"),
             order_id: Some(vec!["ORDER-1".to_string()]),
@@ -777,6 +782,7 @@ mod tests {
         let KrakenWsResponse::Subscribe(sub) = response else {
             panic!("Expected Subscribe response");
         };
+
         assert!(!sub.success);
         assert_eq!(sub.req_id, Some(7));
         assert_eq!(sub.symbol, Some(Ustr::from("BOGUS/NOPE")));
@@ -791,7 +797,6 @@ mod tests {
     fn test_parse_pong() {
         let data = load_test_data("ws_pong.json");
         let response: KrakenWsResponse = serde_json::from_str(&data).expect("Failed to parse pong");
-
         match response {
             KrakenWsResponse::Pong(pong) => {
                 assert_eq!(pong.req_id, Some(42));
@@ -856,9 +861,11 @@ mod tests {
     fn test_execution_frame_decodes_partial_triggers() {
         let messages: Vec<KrakenWsRawMessage> =
             serde_json::from_str(&load_test_data("ws_executions_external_orders.json")).unwrap();
+
         let execution = |index: usize| -> KrakenWsExecutionData {
             serde_json::from_str(messages[index].data[0].get()).unwrap()
         };
+
         let fields = |triggers: KrakenWsExecutionTriggers| {
             (triggers.reference, triggers.price, triggers.price_type)
         };
@@ -1120,7 +1127,7 @@ mod tests {
             token: SecretString::from("TKN"),
             limit_price: Some(dec!(30000.0)),
             time_in_force: Some(KrakenTimeInForce::GoodTilDate),
-            expire_time: Some("2026-12-31T23:59:59+00:00".to_string()),
+            expire_time: Some("2026-12-31T23:59:59Z".to_string()),
             cl_ord_id: None,
             post_only: None,
             reduce_only: None,
@@ -1128,12 +1135,13 @@ mod tests {
             trigger: None,
             conditional: None,
         };
+
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&params).expect("serialize"))
                 .expect("json");
 
         assert_eq!(value["time_in_force"], "GTD");
-        assert_eq!(value["expire_time"], "2026-12-31T23:59:59+00:00");
+        assert_eq!(value["expire_time"], "2026-12-31T23:59:59Z");
     }
 
     #[rstest]
@@ -1154,6 +1162,7 @@ mod tests {
             trigger: None,
             conditional: None,
         };
+
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&params).expect("serialize"))
                 .expect("json");
@@ -1180,6 +1189,7 @@ mod tests {
                 price_type: None,
             }),
         };
+
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&order).expect("serialize")).expect("json");
 
@@ -1214,6 +1224,7 @@ mod tests {
             leverage: None,
             trigger: None,
         };
+
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&order).expect("serialize")).expect("json");
 
@@ -1253,6 +1264,7 @@ mod tests {
             leverage: None,
             conditional: None,
         };
+
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&params).expect("serialize"))
                 .expect("json");

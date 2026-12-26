@@ -70,12 +70,12 @@ API level.
 The online documentation shows a subset of examples. For the full set, see the
 repository on GitHub:
 
-| Directory                                                                            | Contains                                              |
-| :----------------------------------------------------------------------------------- | :---------------------------------------------------- |
-| [examples/](https://github.com/nautechsystems/nautilus_trader/tree/develop/examples) | Runnable Python examples organized by environment     |
-| [docs/tutorials/](../tutorials/)                                                     | Tutorials demonstrating common workflows              |
-| [docs/concepts/](../concepts/)                                                       | Concept guides with illustrative code snippets        |
-| [python/tests/unit/](../../python/tests/unit/)                                       | Unit tests covering core functionality and edge cases |
+| Directory                                                                                               | Contains                                              |
+| :------------------------------------------------------------------------------------------------------ | :---------------------------------------------------- |
+| [examples/](https://github.com/nautechsystems/nautilus_trader/tree/develop/examples)                    | Runnable Python examples organized by environment     |
+| [docs/tutorials/](../tutorials/)                                                                        | Tutorials demonstrating common workflows              |
+| [docs/concepts/](../concepts/)                                                                          | Concept guides with illustrative code snippets        |
+| [python/tests/unit/](https://github.com/nautechsystems/nautilus_trader/tree/develop/python/tests/unit/) | Unit tests covering core functionality and edge cases |
 
 ## Running in Docker
 
@@ -83,11 +83,11 @@ A self-contained dockerized Jupyter notebook server provides the fastest way to 
 NautilusTrader with no local setup. Deleting the container deletes any data.
 
 ```bash
-# Pull the latest image
-docker pull ghcr.io/nautechsystems/jupyterlab:nightly --platform linux/amd64
+# Pull the nightly image for your platform
+docker pull ghcr.io/nautechsystems/jupyterlab:nightly
 
 # Run the container
-docker run -p 8888:8888 ghcr.io/nautechsystems/jupyterlab:nightly
+docker run -p 127.0.0.1:8888:8888 ghcr.io/nautechsystems/jupyterlab:nightly
 ```
 
 Then open <http://localhost:8888> in your browser.

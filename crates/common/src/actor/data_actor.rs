@@ -36,7 +36,9 @@ use nautilus_model::{
         Bar, BarType, CustomData, DataType, FundingRateUpdate, IndexPriceUpdate, InstrumentStatus,
         MarkPriceUpdate, OrderBookDelta, OrderBookDeltas, OrderBookDepth, QuoteTick, TradeTick,
         close::InstrumentClose,
-        option_chain::{OptionChainSlice, OptionGreeks, StrikeRange},
+        option_chain::{
+            OptionChainLegSource, OptionChainReference, OptionChainSlice, OptionGreeks, StrikeRange,
+        },
     },
     enums::BookType,
     identifiers::{ActorId, ClientId, ComponentId, InstrumentId, OptionSeriesId, TraderId, Venue},
@@ -46,11 +48,18 @@ use nautilus_model::{
 use serde::{Deserialize, Serialize};
 use ustr::Ustr;
 
+#[cfg(feature = "python")]
+use super::registry::registration_identity;
 use super::{
     Actor,
     binding::DataActorBinding,
+    dispatch::queued,
     indicators::{Indicators, SharedActorIndicator},
-    registry::try_get_actor_unchecked,
+    registry::{
+        ActorEntry, actor_exists, advance_lifecycle, reserve_actor, try_get_actor_unchecked,
+    },
+    storage::Payload,
+    warmup_buffer::{BarReplay, BarWarmupBuffer},
 };
 #[cfg(feature = "defi")]
 use crate::defi;
@@ -63,9 +72,9 @@ use crate::{
     actor::requests::{RequestLifecycle, ResponseScope},
     cache::{Cache, CacheApi},
     clock::{Clock, ClockApi},
-    component::{Component, ComponentAccessError},
+    component::{Component, ComponentAccessError, DetachedHook, Lifecycle, Retired},
     enums::{ComponentState, ComponentTrigger},
-    logging::{CMD, RECV, REQ, SEND},
+    logging::{CMD, RECV, SEND},
     messages::{
         data::{
             BarsResponse, BookDeltasResponse, BookDepthResponse, BookResponse, CustomDataResponse,
@@ -115,15 +124,15 @@ use crate::{
 };
 
 /// Common configuration for [`DataActor`] based components.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",
-    pyo3::pyclass(module = "nautilus_trader.common", subclass, from_py_object)
+    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.common")
 )]
 #[cfg_attr(
     feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.common")
+    pyo3::pyclass(module = "nautilus_trader.common", subclass, from_py_object)
 )]
 pub struct DataActorConfig {
     /// The custom identifier for the Actor.
@@ -145,7 +154,7 @@ impl Default for DataActorConfig {
 }
 
 /// Configuration for creating actors from importable paths.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",
@@ -888,7 +897,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&event);
-
         if self.not_running() {
             log_not_running(&event);
             return;
@@ -905,7 +913,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&data);
-
         if self.not_running() {
             log_not_running(&data);
             return;
@@ -922,7 +929,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&signal);
-
         if self.not_running() {
             log_not_running(&signal);
             return;
@@ -939,7 +945,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&event);
-
         if self.not_running() {
             log_not_running(&event);
             return;
@@ -956,7 +961,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&event);
-
         if self.not_running() {
             log_not_running(&event);
             return;
@@ -973,7 +977,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&instrument);
-
         if self.not_running() {
             log_not_running(&instrument);
             return;
@@ -990,7 +993,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&deltas);
-
         if self.not_running() {
             log_not_running(&deltas);
             return;
@@ -1007,7 +1009,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&depth);
-
         if self.not_running() {
             log_not_running(&depth);
             return;
@@ -1024,7 +1025,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&book);
-
         if self.not_running() {
             log_not_running(&book);
             return;
@@ -1041,7 +1041,6 @@ pub trait DataActor {
         Self: DataActorNative + Component,
     {
         log_received(&quote);
-
         if let Err(e) = self.core().handle_indicators_for_quote(quote) {
             log_error(&e);
             return;
@@ -1063,7 +1062,6 @@ pub trait DataActor {
         Self: DataActorNative + Component,
     {
         log_received(&trade);
-
         if let Err(e) = self.core().handle_indicators_for_trade(trade) {
             log_error(&e);
             return;
@@ -1085,7 +1083,6 @@ pub trait DataActor {
         Self: DataActorNative + Component,
     {
         log_received(&bar);
-
         if let Err(e) = self.core().handle_indicators_for_bar(bar) {
             log_error(&e);
             return;
@@ -1107,7 +1104,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&mark_price);
-
         if self.not_running() {
             log_not_running(&mark_price);
             return;
@@ -1124,7 +1120,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&index_price);
-
         if self.not_running() {
             log_not_running(&index_price);
             return;
@@ -1141,7 +1136,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&funding_rate);
-
         if self.not_running() {
             log_not_running(&funding_rate);
             return;
@@ -1158,7 +1152,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&greeks);
-
         if self.not_running() {
             log_not_running(&greeks);
             return;
@@ -1175,7 +1168,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&slice);
-
         if self.not_running() {
             log_not_running(&slice);
             return;
@@ -1192,7 +1184,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&status);
-
         if self.not_running() {
             log_not_running(&status);
             return;
@@ -1209,7 +1200,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&close);
-
         if self.not_running() {
             log_not_running(&close);
             return;
@@ -1227,7 +1217,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&block);
-
         if self.not_running() {
             log_not_running(&block);
             return;
@@ -1245,7 +1234,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&pool);
-
         if self.not_running() {
             log_not_running(&pool);
             return;
@@ -1263,7 +1251,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&swap);
-
         if self.not_running() {
             log_not_running(&swap);
             return;
@@ -1281,7 +1268,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&update);
-
         if self.not_running() {
             log_not_running(&update);
             return;
@@ -1299,7 +1285,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&collect);
-
         if self.not_running() {
             log_not_running(&collect);
             return;
@@ -1317,7 +1302,6 @@ pub trait DataActor {
         Self: Component,
     {
         log_received(&flash);
-
         if self.not_running() {
             log_not_running(&flash);
             return;
@@ -1331,22 +1315,28 @@ pub trait DataActor {
     /// Handles received historical data.
     fn handle_historical_data(&mut self, data: &dyn Any) {
         log_received(&data);
-
         if let Err(e) = self.on_historical_data(data) {
             log_error(&e);
         }
     }
 
     /// Handles a historical payload before its generic completion hook.
+    ///
+    /// After the completion hook, delivers the live bars a completed `update_subscriptions` request
+    /// held. A successful final response of a request whose hold filled arrives as that failure.
     fn handle_response(&mut self, envelope: &DataResponseEnvelope)
     where
-        Self: DataActorNative,
+        Self: DataActorNative + Component + Debug + Sized + 'static,
     {
+        let failure = self.core().bar_warmup.failure(envelope);
+        let envelope = failure.as_ref().unwrap_or(envelope);
         let Some(scope) = self.core().begin_response(envelope.correlation_id()) else {
             return;
         };
 
         if let Some(response) = envelope.response() {
+            let _history = self.core().bar_warmup.history(*envelope.correlation_id());
+
             match response {
                 DataResponse::Data(r) => self.handle_data_response(r),
                 DataResponse::Instrument(r) => self.handle_instrument_response(r),
@@ -1362,10 +1352,21 @@ pub trait DataActor {
             }
         }
 
-        if self.core().complete_request(envelope, &scope)
-            && let Err(e) = self.on_data_response(envelope)
-        {
-            log_error(&e);
+        // Historical hooks can publish enough live bars to fill the hold
+        let failure = self.core().bar_warmup.failure_after_history(envelope);
+        let envelope = failure.as_ref().unwrap_or(envelope);
+
+        // Replays queue ahead of anything the completion hook publishes
+        if self.core().complete_request(envelope, &scope) {
+            queue_released_bars(self);
+
+            if let Err(e) = self.on_data_response(envelope) {
+                log_error(&e);
+            }
+        }
+
+        if scope.is_outermost() {
+            handle_released_bars(self);
         }
 
         drop(scope);
@@ -1411,12 +1412,86 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         TypedHandler::from(move |response: &DataResponseEnvelope| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_response(response);
-            } else {
-                log::error!("Actor {actor_id} not found for response handling");
-            }
+            deliver_actor(actor_id, response, "response", Self::handle_response);
         })
+    }
+
+    /// Queues `event` for delivery to the registered actor `actor_id` at a later callback drain.
+    ///
+    /// The provided implementation holds checked access to the actor while `handler` runs. A
+    /// component whose hooks run Python must override this to queue a
+    /// [`DetachedCallback`](super::registry::DetachedCallback), which runs each hook after that
+    /// access is released.
+    ///
+    /// Returns `false` when no actor is registered under `actor_id`.
+    #[doc(hidden)]
+    fn queue<E: Payload>(actor_id: Ustr, event: &E, handler: fn(&mut Self, &E)) -> bool
+    where
+        Self: DataActorNative + Debug + Sized + 'static,
+    {
+        let heap_bytes = event.heap_bytes();
+
+        // A rejected admission is not a missing destination
+        let Some(admission) = reserve_actor::<Self, Queued<Self, E>>(actor_id, heap_bytes) else {
+            return actor_exists(&actor_id);
+        };
+
+        let queued = Queued {
+            event: event.clone(),
+            handler,
+        };
+
+        admission.commit(queued, |actor, queued, current| {
+            actor.core_mut().stale_delivery = !current;
+            let delivery = StaleDelivery(actor);
+            (queued.handler)(&mut *delivery.0, &queued.event);
+        });
+
+        true
+    }
+
+    /// Returns the author hook of `operation` when it must run while no access to this actor is
+    /// held.
+    ///
+    /// The provided implementation returns `None`: the lifecycle hooks of a native actor borrow it
+    /// for the whole call. A component whose hooks run Python must override this. The override
+    /// runs the native part of the hook, then returns the Python call.
+    #[doc(hidden)]
+    fn detached_hook(&mut self, _operation: Lifecycle) -> Option<DetachedHook> {
+        None
+    }
+
+    /// Calls [`on_save`](Self::on_save) for a synchronous entry.
+    ///
+    /// The provided implementation holds shared access to the actor while the hook runs. A
+    /// component whose hooks run Python must override this to call the hook after releasing
+    /// that access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the actor cannot be accessed or the hook fails.
+    #[doc(hidden)]
+    fn save_state(entry: &ActorEntry<Self>) -> anyhow::Result<IndexMap<String, Vec<u8>>>
+    where
+        Self: Actor + Sized,
+    {
+        entry.read(Self::on_save)?
+    }
+
+    /// Calls [`on_load`](Self::on_load) for a synchronous entry.
+    ///
+    /// The provided implementation holds access to the actor while the hook runs. A component
+    /// whose hooks run Python must override this to call the hook after releasing that access.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the actor cannot be accessed or the hook fails.
+    #[doc(hidden)]
+    fn load_state(entry: &ActorEntry<Self>, state: IndexMap<String, Vec<u8>>) -> anyhow::Result<()>
+    where
+        Self: Actor + Sized,
+    {
+        entry.step(|actor| actor.on_load(state))?
     }
 
     /// Handles a data response.
@@ -1436,7 +1511,6 @@ pub trait DataActor {
     /// Handles an instrument response.
     fn handle_instrument_response(&mut self, resp: &InstrumentResponse) {
         log_received(&resp);
-
         if let Err(e) = self.on_instrument(&resp.data) {
             log_error(&e);
         }
@@ -1457,7 +1531,6 @@ pub trait DataActor {
     /// Handles a book response.
     fn handle_book_response(&mut self, resp: &BookResponse) {
         log_received(&resp);
-
         if let Err(e) = self.on_book(&resp.data) {
             log_error(&e);
         }
@@ -1563,11 +1636,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = ShareableMessageHandler::from_typed(move |data: &CustomData| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_data(data);
-            } else {
-                log::error!("Actor {actor_id} not found for data handling");
-            }
+            deliver_actor(actor_id, data, "data", Self::handle_data);
         });
 
         DataActorCore::subscribe_data(self.core_mut(), handler, data_type, client_id, params);
@@ -1593,15 +1662,12 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         // Signals are published as `CustomData` wrapping a `Signal`; downcast
         // the inner value so subscribers receive the typed `Signal` in `on_signal`.
         let handler = ShareableMessageHandler::from_typed(move |data: &CustomData| {
             if let Some(signal) = data.data.as_any().downcast_ref::<Signal>() {
-                if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                    actor.handle_signal(signal);
-                } else {
-                    log::error!("Actor {actor_id} not found for signal handling");
-                }
+                deliver_actor(actor_id, signal, "signal", Self::handle_signal);
             }
         });
 
@@ -1621,12 +1687,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = ShareableMessageHandler::from_typed(move |event: &QueueStateChanged| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_queue_state(event);
-            } else {
-                log::error!("Actor {actor_id} not found for queue state change handling");
-            }
+            deliver_actor(
+                actor_id,
+                event,
+                "queue state change",
+                Self::handle_queue_state,
+            );
         });
 
         DataActorCore::subscribe_queue_state(self.core_mut(), handler, channel, priority);
@@ -1650,12 +1718,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = ShareableMessageHandler::from_typed(move |event: &SocketStateChanged| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_socket_state(event);
-            } else {
-                log::error!("Actor {actor_id} not found for socket state change handling");
-            }
+            deliver_actor(
+                actor_id,
+                event,
+                "socket state change",
+                Self::handle_socket_state,
+            );
         });
 
         DataActorCore::subscribe_socket_state(
@@ -1688,11 +1758,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |quote: &QuoteTick| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_quote(quote);
-            } else {
-                log::error!("Actor {actor_id} not found for quote handling");
-            }
+            deliver_actor(actor_id, quote, "quote", Self::handle_quote);
         });
 
         DataActorCore::subscribe_quotes(
@@ -1719,11 +1785,7 @@ pub trait DataActor {
         let pattern = get_instruments_pattern(venue);
 
         let handler = TypedHandler::from(move |instrument: &InstrumentAny| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_instrument(instrument);
-            } else {
-                log::error!("Actor {actor_id} not found for instruments handling");
-            }
+            deliver_actor(actor_id, instrument, "instruments", Self::handle_instrument);
         });
 
         DataActorCore::subscribe_instruments(
@@ -1757,11 +1819,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |instrument: &InstrumentAny| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_instrument(instrument);
-            } else {
-                log::error!("Actor {actor_id} not found for instrument handling");
-            }
+            deliver_actor(actor_id, instrument, "instrument", Self::handle_instrument);
         });
 
         DataActorCore::subscribe_instrument(
@@ -1802,11 +1860,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |deltas: &OrderBookDeltas| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_book_deltas(deltas);
-            } else {
-                log::error!("Actor {actor_id} not found for book deltas handling");
-            }
+            deliver_actor(actor_id, deltas, "book deltas", Self::handle_book_deltas);
         });
 
         DataActorCore::subscribe_book_deltas(
@@ -1853,11 +1907,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |depth: &OrderBookDepth| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_book_depth(depth);
-            } else {
-                log::error!("Actor {actor_id} not found for book depth handling");
-            }
+            deliver_actor(actor_id, depth, "book depth", Self::handle_book_depth);
         });
 
         DataActorCore::subscribe_book_depth(
@@ -1897,11 +1947,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |book: &OrderBook| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_book(book);
-            } else {
-                log::error!("Actor {actor_id} not found for book handling");
-            }
+            deliver_actor(actor_id, book, "book", Self::handle_book);
         });
 
         DataActorCore::subscribe_book_at_interval(
@@ -1937,11 +1983,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |trade: &TradeTick| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_trade(trade);
-            } else {
-                log::error!("Actor {actor_id} not found for trade handling");
-            }
+            deliver_actor(actor_id, trade, "trade", Self::handle_trade);
         });
 
         DataActorCore::subscribe_trades(
@@ -1971,11 +2013,19 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
-        let handler = TypedHandler::from(move |bar: &Bar| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_bar(bar);
-            } else {
-                log::error!("Actor {actor_id} not found for bar handling");
+        let warmup = self.core().bar_warmup.clone();
+        let handler_id = Ustr::from(&UUID4::new().to_string());
+        let handler = TypedHandler::from_with_id(handler_id, move |bar: &Bar| {
+            let is_subscribed = || {
+                let topic = get_bars_topic(bar.bar_type.standard());
+                get_message_bus()
+                    .borrow()
+                    .router_bars
+                    .is_subscribed_id(topic.into(), handler_id)
+            };
+
+            if !warmup.hold(bar, is_subscribed) {
+                deliver_actor(actor_id, bar, "bar", Self::handle_bar);
             }
         });
 
@@ -2003,11 +2053,7 @@ pub trait DataActor {
     {
         let actor_id = self.core().actor_id().inner();
         let handler = TypedHandler::from(move |mark_price: &MarkPriceUpdate| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_mark_price(mark_price);
-            } else {
-                log::error!("Actor {actor_id} not found for mark price handling");
-            }
+            deliver_actor(actor_id, mark_price, "mark price", Self::handle_mark_price);
         });
 
         DataActorCore::subscribe_mark_prices(
@@ -2039,12 +2085,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = TypedHandler::from(move |index_price: &IndexPriceUpdate| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_index_price(index_price);
-            } else {
-                log::error!("Actor {actor_id} not found for index price handling");
-            }
+            deliver_actor(
+                actor_id,
+                index_price,
+                "index price",
+                Self::handle_index_price,
+            );
         });
 
         DataActorCore::subscribe_index_prices(
@@ -2076,12 +2124,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = TypedHandler::from(move |funding_rate: &FundingRateUpdate| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_funding_rate(funding_rate);
-            } else {
-                log::error!("Actor {actor_id} not found for funding rate handling");
-            }
+            deliver_actor(
+                actor_id,
+                funding_rate,
+                "funding rate",
+                Self::handle_funding_rate,
+            );
         });
 
         DataActorCore::subscribe_funding_rates(
@@ -2114,12 +2164,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = TypedHandler::from(move |option_greeks: &OptionGreeks| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_option_greeks(option_greeks);
-            } else {
-                log::error!("Actor {actor_id} not found for option greeks handling");
-            }
+            deliver_actor(
+                actor_id,
+                option_greeks,
+                "option greeks",
+                Self::handle_option_greeks,
+            );
         });
 
         DataActorCore::subscribe_option_greeks(
@@ -2152,12 +2204,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = ShareableMessageHandler::from_typed(move |status: &InstrumentStatus| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_instrument_status(status);
-            } else {
-                log::error!("Actor {actor_id} not found for instrument status handling");
-            }
+            deliver_actor(
+                actor_id,
+                status,
+                "instrument status",
+                Self::handle_instrument_status,
+            );
         });
 
         DataActorCore::subscribe_instrument_status(
@@ -2190,12 +2244,14 @@ pub trait DataActor {
         Self: 'static + Debug + Sized,
     {
         let actor_id = self.core().actor_id().inner();
+
         let handler = ShareableMessageHandler::from_typed(move |close: &InstrumentClose| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_instrument_close(close);
-            } else {
-                log::error!("Actor {actor_id} not found for instrument close handling");
-            }
+            deliver_actor(
+                actor_id,
+                close,
+                "instrument close",
+                Self::handle_instrument_close,
+            );
         });
 
         DataActorCore::subscribe_instrument_close(
@@ -2211,22 +2267,29 @@ pub trait DataActor {
     /// Subscribe to streaming [`OptionChainSlice`] snapshots for the option `series_id`.
     ///
     /// Repeated subscriptions to the same series retain the first configuration.
-    /// Unsubscribe before changing the range, interval, client, or parameters.
+    /// Unsubscribe before changing the subscription.
     ///
-    /// A requested reference price can seed ATM for a dynamic range. Forward prices in the
-    /// selected Greeks convention update ATM. See [`SubscribeOptionChain::greeks_convention`]
-    /// for the default and accepted values.
+    /// The leg price source selects quotes, trades, or both. When an explicit ATM reference
+    /// is selected, it controls ATM independently of the option legs and venue Greeks.
+    /// Otherwise, a requested reference price can seed ATM and forward prices in the selected
+    /// Greeks convention update it. See [`SubscribeOptionChain::greeks_convention`].
     ///
     /// # Errors
     ///
     /// Returns an error if the snapshot interval is zero or the Greeks convention parameter
     /// is invalid.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "matches the subscription configuration"
+    )]
     fn subscribe_option_chain(
         &mut self,
         series_id: OptionSeriesId,
         strike_range: StrikeRange,
         snapshot_interval_ms: Option<u64>,
         client_id: Option<ClientId>,
+        leg_source: OptionChainLegSource,
+        atm_reference: Option<OptionChainReference>,
         params: Option<Params>,
     ) -> anyhow::Result<()>
     where
@@ -2239,11 +2302,7 @@ pub trait DataActor {
         let handler = TypedHandler::from_with_id(
             format!("OptionChainActor({actor_id},{series_id})"),
             move |slice: &OptionChainSlice| {
-                if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                    actor.handle_option_chain(slice);
-                } else {
-                    log::error!("Actor {actor_id} not found for option chain handling");
-                }
+                deliver_actor(actor_id, slice, "option chain", Self::handle_option_chain);
             },
         );
 
@@ -2255,6 +2314,8 @@ pub trait DataActor {
             strike_range,
             snapshot_interval_ms,
             client_id,
+            leg_source,
+            atm_reference,
             params,
         )
     }
@@ -2274,11 +2335,7 @@ pub trait DataActor {
         let topic = defi::switchboard::get_defi_blocks_topic(chain);
 
         let handler = TypedHandler::from(move |block: &Block| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_block(block);
-            } else {
-                log::error!("Actor {actor_id} not found for block handling");
-            }
+            deliver_actor(actor_id, block, "block", Self::handle_block);
         });
 
         DataActorCore::subscribe_blocks(self.core_mut(), topic, handler, chain, client_id, params);
@@ -2299,11 +2356,7 @@ pub trait DataActor {
         let topic = defi::switchboard::get_defi_pool_topic(instrument_id);
 
         let handler = TypedHandler::from(move |pool: &Pool| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_pool(pool);
-            } else {
-                log::error!("Actor {actor_id} not found for pool handling");
-            }
+            deliver_actor(actor_id, pool, "pool", Self::handle_pool);
         });
 
         DataActorCore::subscribe_pool(
@@ -2331,11 +2384,7 @@ pub trait DataActor {
         let topic = defi::switchboard::get_defi_pool_swaps_topic(instrument_id);
 
         let handler = TypedHandler::from(move |swap: &PoolSwap| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_pool_swap(swap);
-            } else {
-                log::error!("Actor {actor_id} not found for pool swap handling");
-            }
+            deliver_actor(actor_id, swap, "pool swap", Self::handle_pool_swap);
         });
 
         DataActorCore::subscribe_pool_swaps(
@@ -2363,11 +2412,12 @@ pub trait DataActor {
         let topic = defi::switchboard::get_defi_liquidity_topic(instrument_id);
 
         let handler = TypedHandler::from(move |update: &PoolLiquidityUpdate| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_pool_liquidity_update(update);
-            } else {
-                log::error!("Actor {actor_id} not found for pool liquidity update handling");
-            }
+            deliver_actor(
+                actor_id,
+                update,
+                "pool liquidity update",
+                Self::handle_pool_liquidity_update,
+            );
         });
 
         DataActorCore::subscribe_pool_liquidity_updates(
@@ -2395,11 +2445,12 @@ pub trait DataActor {
         let topic = defi::switchboard::get_defi_collect_topic(instrument_id);
 
         let handler = TypedHandler::from(move |collect: &PoolFeeCollect| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_pool_fee_collect(collect);
-            } else {
-                log::error!("Actor {actor_id} not found for pool fee collect handling");
-            }
+            deliver_actor(
+                actor_id,
+                collect,
+                "pool fee collect",
+                Self::handle_pool_fee_collect,
+            );
         });
 
         DataActorCore::subscribe_pool_fee_collects(
@@ -2427,11 +2478,7 @@ pub trait DataActor {
         let topic = defi::switchboard::get_defi_flash_topic(instrument_id);
 
         let handler = TypedHandler::from(move |flash: &PoolFlash| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_pool_flash(flash);
-            } else {
-                log::error!("Actor {actor_id} not found for pool flash handling");
-            }
+            deliver_actor(actor_id, flash, "pool flash", Self::handle_pool_flash);
         });
 
         DataActorCore::subscribe_pool_flash_events(
@@ -3173,6 +3220,9 @@ pub trait DataActor {
 
     /// Request historical [`Bar`] data for the given `bar_types`.
     ///
+    /// With `update_subscriptions` set in `params`, live bars of the requested time bar types wait
+    /// until the request completes and then follow its completion hook.
+    ///
     /// # Errors
     ///
     /// Returns an error if input parameters are invalid.
@@ -3244,7 +3294,8 @@ pub trait DataActor {
     /// disposal, fault, or [`Component::release_subscriptions`].
     /// Groups can contain other groups and can share children.
     ///
-    /// A group of completed requests can notify before this method returns. Groups created in
+    /// A group of completed requests can notify before this method returns. While held warmup
+    /// bars await a queued replay, it notifies after that replay instead. Groups created in
     /// a response hook notify after that hook returns, in readiness order. Groups made ready by
     /// the same child notify in registration order. Hook errors are logged and do not block groups.
     /// Supply a previously stored `request_id` to correlate completion that occurs before return.
@@ -3319,17 +3370,37 @@ where
     }
 
     fn release_subscriptions(&mut self) {
-        self.core().clear_pending_requests();
-        self.core_mut().unsubscribe_all();
+        drop(self.retire_subscriptions());
+    }
+
+    fn retire_subscriptions(&mut self) -> Retired {
+        let core = self.core_mut();
+        let pending = core.clear_pending_requests();
+        core.unsubscribe_all();
+
+        // Finish clearing topics before pending request finalizers can subscribe again
+        #[cfg(feature = "python")]
+        let retired = (core.message_bus.clear(), pending);
+        #[cfg(not(feature = "python"))]
+        let retired = pending;
+
+        Some(Box::new(retired))
     }
 
     fn state(&self) -> ComponentState {
         self.core().state
     }
 
+    fn is_running(&self) -> bool {
+        self.core().is_running()
+    }
+
     fn transition_state(&mut self, trigger: ComponentTrigger) -> anyhow::Result<()> {
+        let address = std::ptr::from_ref(self).cast::<()>();
         let core = self.core_mut();
         core.state = core.state.transition(&trigger)?;
+        advance_lifecycle(address);
+        core.bar_warmup.advance_lifecycle();
 
         #[cfg(feature = "python")]
         if core.state == ComponentState::Disposed {
@@ -3355,16 +3426,25 @@ where
         // Register default time event handler for this actor
         let actor_id = self.core().actor_id().inner();
         let callback = TimeEventCallback::from(move |event: TimeEvent| {
-            if let Some(mut actor) = try_get_actor_unchecked::<Self>(&actor_id) {
-                actor.handle_time_event(&event);
-            } else {
-                log::error!("Actor {actor_id} not found for time event handling");
-            }
+            deliver_actor(actor_id, &event, "time event", Self::handle_time_event);
         });
 
         clock.borrow_mut().register_default_handler(callback);
 
         self.initialize()
+    }
+
+    fn detach(&mut self, operation: Lifecycle) -> Option<anyhow::Result<DetachedHook>> {
+        if let Err(e) = operation.begin(self) {
+            return Some(Err(e));
+        }
+
+        let hook = self.detached_hook(operation).unwrap_or_else(|| {
+            let result = operation.hook(self);
+            Box::new(move || result)
+        });
+
+        Some(Ok(hook))
     }
 
     fn on_start(&mut self) -> anyhow::Result<()> {
@@ -3398,7 +3478,6 @@ where
 
 /// Core functionality for all actors.
 #[derive(Clone)]
-#[allow(dead_code, reason = "TODO: Under development (signal_classes)")]
 pub struct DataActorCore {
     /// The actor identifier.
     pub actor_id: ActorId,
@@ -3408,6 +3487,7 @@ pub struct DataActorCore {
     clock: Option<Rc<RefCell<dyn Clock>>>, // Wired up on registration
     cache: Option<Rc<RefCell<Cache>>>,     // Wired up on registration
     state: ComponentState,
+    stale_delivery: bool,
     topic_handlers: AHashMap<MStr<Pattern>, Subscription<ShareableMessageHandler>>,
     instrument_handlers: AHashMap<MStr<Pattern>, Subscription<TypedHandler<InstrumentAny>>>,
     deltas_handlers: AHashMap<MStr<Pattern>, Subscription<TypedHandler<OrderBookDeltas>>>,
@@ -3424,7 +3504,7 @@ pub struct DataActorCore {
     indicators: Indicators,
     warning_events: AHashSet<String>, // TODO: TBD
     requests: RefCell<RequestLifecycle>,
-    signal_classes: AHashMap<String, String>,
+    bar_warmup: BarWarmupBuffer,
     #[cfg(feature = "defi")]
     block_handlers: AHashMap<MStr<Topic>, Subscription<TypedHandler<Block>>>,
     #[cfg(feature = "defi")]
@@ -3489,6 +3569,7 @@ impl DataActorCore {
                 command,
             },
         );
+
         msgbus::subscribe_any(pattern, handler, priority);
         true
     }
@@ -3526,6 +3607,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.quote_handlers.insert(
             topic,
             Subscription {
@@ -3533,6 +3615,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_quotes(topic.into(), handler, None);
         true
     }
@@ -3557,6 +3640,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.trade_handlers.insert(
             topic,
             Subscription {
@@ -3564,6 +3648,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_trades(topic.into(), handler, None);
         true
     }
@@ -3592,6 +3677,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_bars(topic.into(), handler, None);
         true
     }
@@ -3616,6 +3702,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.deltas_handlers.insert(
             pattern,
             Subscription {
@@ -3623,6 +3710,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_book_deltas(pattern, handler, None);
         true
     }
@@ -3650,6 +3738,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.depth_handlers.insert(
             pattern,
             Subscription {
@@ -3657,6 +3746,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_book_depth(pattern, handler, None);
         true
     }
@@ -3683,6 +3773,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.instrument_handlers.insert(
             pattern,
             Subscription {
@@ -3690,6 +3781,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_instruments(pattern, handler, None);
         true
     }
@@ -3718,6 +3810,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.topic_handlers.insert(
             pattern,
             Subscription {
@@ -3725,6 +3818,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_any(pattern, handler, None);
         true
     }
@@ -3753,6 +3847,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.book_handlers.insert(
             topic,
             Subscription {
@@ -3760,6 +3855,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_book_snapshots(topic.into(), handler, None);
         true
     }
@@ -3787,6 +3883,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.mark_price_handlers.insert(
             topic,
             Subscription {
@@ -3794,6 +3891,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_mark_prices(topic.into(), handler, None);
         true
     }
@@ -3821,6 +3919,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.index_price_handlers.insert(
             topic,
             Subscription {
@@ -3828,6 +3927,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_index_prices(topic.into(), handler, None);
         true
     }
@@ -3855,6 +3955,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.funding_rate_handlers.insert(
             topic,
             Subscription {
@@ -3862,6 +3963,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_funding_rates(topic.into(), handler, None);
         true
     }
@@ -3889,6 +3991,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.option_greeks_handlers.insert(
             topic,
             Subscription {
@@ -3896,6 +3999,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_option_greeks(topic.into(), handler, None);
         true
     }
@@ -3968,6 +4072,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.block_handlers.insert(
             topic,
             Subscription {
@@ -3975,6 +4080,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_defi_blocks(topic.into(), handler, None);
         true
     }
@@ -4001,6 +4107,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.pool_handlers.insert(
             topic,
             Subscription {
@@ -4008,6 +4115,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_defi_pools(topic.into(), handler, None);
         true
     }
@@ -4034,6 +4142,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.pool_swap_handlers.insert(
             topic,
             Subscription {
@@ -4041,6 +4150,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_defi_swaps(topic.into(), handler, None);
         true
     }
@@ -4070,6 +4180,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.pool_liquidity_handlers.insert(
             topic,
             Subscription {
@@ -4077,6 +4188,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_defi_liquidity(topic.into(), handler, None);
         true
     }
@@ -4106,6 +4218,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.pool_collect_handlers.insert(
             topic,
             Subscription {
@@ -4113,6 +4226,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_defi_collects(topic.into(), handler, None);
         true
     }
@@ -4142,6 +4256,7 @@ impl DataActorCore {
             );
             return false;
         }
+
         self.pool_flash_handlers.insert(
             topic,
             Subscription {
@@ -4149,6 +4264,7 @@ impl DataActorCore {
                 command: Some(command),
             },
         );
+
         msgbus::subscribe_defi_flash(topic.into(), handler, None);
         true
     }
@@ -4164,7 +4280,7 @@ impl DataActorCore {
         subscription.command
     }
 
-    /// Removes every message bus handler and releases each retained venue subscription.
+    /// Removes native message bus handlers and releases each retained venue subscription.
     ///
     /// Called on disposal so retirement leaves no handler which would resolve an actor that
     /// deregistration has already removed.
@@ -4261,8 +4377,6 @@ impl DataActorCore {
                 self.send_data_cmd(command);
             }
         }
-        #[cfg(feature = "python")]
-        self.message_bus.clear();
     }
 
     #[cfg(feature = "defi")]
@@ -4308,7 +4422,6 @@ impl DataActorCore {
     {
         let mut subscriptions = subscriptions.into_iter().collect::<Vec<_>>();
         subscriptions.sort_unstable_by(|(left, _), (right, _)| left.as_ref().cmp(right.as_ref()));
-
         for (key, subscription) in subscriptions {
             unsubscribe(key, &subscription.handler);
             commands.extend(subscription.command);
@@ -4326,6 +4439,7 @@ impl DataActorCore {
             clock: None,     // None until registered
             cache: None,     // None until registered
             state: ComponentState::default(),
+            stale_delivery: false,
             topic_handlers: AHashMap::new(),
             instrument_handlers: AHashMap::new(),
             deltas_handlers: AHashMap::new(),
@@ -4342,7 +4456,7 @@ impl DataActorCore {
             indicators: Indicators::default(),
             warning_events: AHashSet::new(),
             requests: RefCell::new(RequestLifecycle::default()),
-            signal_classes: AHashMap::new(),
+            bar_warmup: BarWarmupBuffer::default(),
             #[cfg(feature = "defi")]
             block_handlers: AHashMap::new(),
             #[cfg(feature = "defi")]
@@ -4405,6 +4519,32 @@ impl DataActorCore {
             .register_indicator_for_bars(bar_type, indicator);
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn indicators(&self) -> &Indicators {
+        &self.indicators
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn indicators_for_quotes(
+        &self,
+        instrument_id: &InstrumentId,
+    ) -> Vec<SharedActorIndicator> {
+        self.indicators.for_quotes(instrument_id)
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn indicators_for_trades(
+        &self,
+        instrument_id: &InstrumentId,
+    ) -> Vec<SharedActorIndicator> {
+        self.indicators.for_trades(instrument_id)
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn indicators_for_bars(&self, bar: &Bar) -> Vec<SharedActorIndicator> {
+        self.indicators.for_bars(bar)
+    }
+
     pub(crate) fn handle_indicators_for_quote(&self, quote: &QuoteTick) -> anyhow::Result<()> {
         self.indicators.handle_quote(quote)
     }
@@ -4426,7 +4566,7 @@ impl DataActorCore {
     }
 
     pub(crate) fn handle_indicators_for_bars(&self, bars: &[Bar]) -> anyhow::Result<()> {
-        self.indicators.handle_bars(bars)
+        self.bar_warmup.handle_history(&self.indicators, bars)
     }
 
     /// Returns the memory address of this instance as a hexadecimal string.
@@ -4438,6 +4578,14 @@ impl DataActorCore {
     /// Returns the actors state.
     pub fn state(&self) -> ComponentState {
         self.state
+    }
+
+    /// Returns whether the actor is running and may run author hooks.
+    ///
+    /// Returns `false` while the actor handles a queued delivery admitted before its last
+    /// lifecycle transition.
+    pub fn is_running(&self) -> bool {
+        self.state == ComponentState::Running && !self.stale_delivery
     }
 
     /// Returns the trader ID this actor is registered to.
@@ -4466,6 +4614,7 @@ impl DataActorCore {
                 self.actor_id, self.trader_id
             )
         });
+
         ClockApi::new(clock.as_ref())
     }
 
@@ -4488,6 +4637,7 @@ impl DataActorCore {
                 self.actor_id, self.trader_id
             )
         });
+
         CacheApi::new(cache.as_ref())
     }
 
@@ -4590,22 +4740,11 @@ impl DataActorCore {
         let Some(retained) = retained else {
             return;
         };
+
         let command = retained
             .into_unsubscribe(UUID4::new(), self.timestamp_ns())
             .unwrap_or(fallback);
         self.send_data_cmd(command);
-    }
-
-    #[allow(dead_code)]
-    fn send_data_req(&self, request: &RequestCommand) {
-        if self.config.log_commands {
-            log::info!("{REQ}{SEND} {request:?}");
-        }
-
-        // For now, simplified approach - data requests without dynamic handlers
-        // TODO: Implement proper dynamic dispatch for response handlers
-        let endpoint = MessagingSwitchboard::data_engine_queue_execute();
-        msgbus::send_any(endpoint, request.as_any());
     }
 
     /// Sends a shutdown command to the system with an optional reason.
@@ -4641,9 +4780,7 @@ impl DataActorCore {
     /// Panics if the actor is not registered with a trader.
     pub fn publish_data(&self, data_type: &DataType, data: &CustomData) {
         self.check_registered();
-
-        let topic = get_custom_topic(data_type);
-        msgbus::publish_any(topic, data);
+        publish_custom_data(data_type, data);
     }
 
     /// Publishes a [`Signal`] constructed from `name` and `value`, wrapped in [`CustomData`]
@@ -4658,6 +4795,22 @@ impl DataActorCore {
     ///
     /// Panics if the actor is not registered with a trader.
     pub fn publish_signal(&self, name: &str, value: String, ts_event: UnixNanos) {
+        let data = self.signal_data(name, value, ts_event);
+        publish_custom_data(&data.data_type, &data);
+    }
+
+    /// Returns the [`Signal`] that [`publish_signal`](Self::publish_signal) publishes, wrapped
+    /// in [`CustomData`].
+    ///
+    /// A caller that must not hold the actor while subscribers run builds the data here, ends
+    /// its access, and then calls [`publish_custom_data`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the actor is not registered with a trader.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn signal_data(&self, name: &str, value: String, ts_event: UnixNanos) -> CustomData {
         self.check_registered();
 
         let now = self.timestamp_ns();
@@ -4666,6 +4819,7 @@ impl DataActorCore {
         } else {
             ts_event
         };
+
         let signal = Signal::new(Ustr::from(name), value, ts_event, now);
 
         let data_type = DataType::new(
@@ -4676,9 +4830,8 @@ impl DataActorCore {
             None,
             None,
         );
-        let data = CustomData::new(Arc::new(signal), data_type);
-        let topic = get_custom_topic(&data.data_type);
-        msgbus::publish_any(topic, &data);
+
+        CustomData::new(Arc::new(signal), data_type)
     }
 
     /// Adds the `synthetic` instrument to the cache.
@@ -4697,6 +4850,7 @@ impl DataActorCore {
         if cache.borrow().synthetic(&synthetic.id).is_some() {
             anyhow::bail!("`synthetic` {} already exists", synthetic.id);
         }
+
         cache.borrow_mut().add_synthetic(synthetic)
     }
 
@@ -4716,6 +4870,7 @@ impl DataActorCore {
         if cache.borrow().synthetic(&synthetic.id).is_none() {
             anyhow::bail!("`synthetic` {} does not exist", synthetic.id);
         }
+
         cache.borrow_mut().add_synthetic(synthetic)
     }
 
@@ -4741,6 +4896,7 @@ impl DataActorCore {
         );
 
         let mut topics = get_custom_subscription_topics(&data_type);
+
         let Some(topic) = topics.pop() else {
             return;
         };
@@ -4793,6 +4949,7 @@ impl DataActorCore {
             );
             return;
         }
+
         self.topic_handlers.insert(
             pattern,
             Subscription {
@@ -4800,6 +4957,7 @@ impl DataActorCore {
                 command: None,
             },
         );
+
         msgbus::subscribe_any(pattern, handler, priority);
     }
 
@@ -5229,6 +5387,7 @@ impl DataActorCore {
                 None,
                 params,
             );
+
             let mut acquired = Vec::new();
 
             let handlers = std::iter::repeat_n(handler, command.instrument_ids.len());
@@ -5288,6 +5447,7 @@ impl DataActorCore {
             None,
             params,
         );
+
         let mut acquired = Vec::new();
 
         for bar_type in &command.bar_types {
@@ -5687,11 +5847,13 @@ impl DataActorCore {
         strike_range: StrikeRange,
         snapshot_interval_ms: Option<u64>,
         client_id: Option<ClientId>,
+        leg_source: OptionChainLegSource,
+        atm_reference: Option<OptionChainReference>,
         params: Option<Params>,
     ) -> anyhow::Result<()> {
         self.check_registered();
 
-        let subscribe = SubscribeOptionChain::new(
+        let mut subscribe = SubscribeOptionChain::new(
             series_id,
             strike_range,
             snapshot_interval_ms,
@@ -5701,6 +5863,9 @@ impl DataActorCore {
             Some(series_id.venue),
             params,
         )?;
+
+        subscribe.leg_source = leg_source;
+        subscribe.atm_reference = atm_reference;
 
         if self.add_option_chain_subscription(topic, handler, subscribe.clone()) {
             self.send_data_cmd(DataCommand::Subscribe(SubscribeCommand::OptionChain(
@@ -6131,6 +6296,10 @@ impl DataActorCore {
         self.check_registered();
         let bar_types = bar_types.into_bar_types()?;
         ensure_routable_bar_types(&bar_types, client_id.is_some())?;
+        // A composite bar type receives the bars of its standard bar type
+        for bar_type in &bar_types {
+            self.bar_warmup.drop_held(bar_type.standard());
+        }
         let retained = bar_types
             .into_iter()
             .filter_map(|bar_type| self.remove_bar_subscription(bar_type))
@@ -6357,6 +6526,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::Data(RequestCustomData {
             client_id,
             data_type,
@@ -6398,6 +6568,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::Instrument(RequestInstrument {
             instrument_ids,
             start,
@@ -6435,6 +6606,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::Instruments(RequestInstruments {
             venue,
             start,
@@ -6471,6 +6643,7 @@ impl DataActorCore {
         ensure_routable_instrument_ids(&instrument_ids, client_id.is_some())?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::BookSnapshot(RequestBookSnapshot {
             instrument_ids,
             depth,
@@ -6512,6 +6685,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::BookDeltas(RequestBookDeltas {
             instrument_ids,
             start,
@@ -6556,6 +6730,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::BookDepth(RequestBookDepth {
             instrument_ids,
             start,
@@ -6604,6 +6779,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::Quotes(RequestQuotes {
             instrument_ids,
             start,
@@ -6651,6 +6827,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::Trades(RequestTrades {
             instrument_ids,
             start,
@@ -6689,7 +6866,6 @@ impl DataActorCore {
 
         let bar_types = bar_types.into_bar_types()?;
         ensure_routable_bar_types(&bar_types, client_id.is_some())?;
-
         for bar_type in &bar_types {
             anyhow::ensure!(
                 bar_type.is_standard(),
@@ -6702,6 +6878,16 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+        let update_subscriptions = params
+            .as_ref()
+            .and_then(|params| params.get_bool("update_subscriptions"))
+            .unwrap_or(false);
+        let held_bar_types: Vec<_> = bar_types
+            .iter()
+            .copied()
+            .filter(|bar_type| update_subscriptions && bar_type.spec().is_time_aggregated())
+            .collect();
+
         let command = RequestCommand::Bars(RequestBars {
             bar_types,
             start,
@@ -6713,7 +6899,17 @@ impl DataActorCore {
             params,
         });
 
+        if !held_bar_types.is_empty()
+            && let Some(client_id) = client_id
+            && self.cache_ref().is_external_data_client(&client_id)
+        {
+            anyhow::bail!(
+                "Bar warmup requires historical data, external client {client_id} only streams live data"
+            );
+        }
+        self.bar_warmup.check_open(&held_bar_types)?;
         self.register_request_handler(command.request_id(), handler)?;
+        self.bar_warmup.open(request_id, held_bar_types);
 
         self.send_data_cmd(DataCommand::Request(command));
 
@@ -6745,6 +6941,7 @@ impl DataActorCore {
         check_timestamps(now, start, end)?;
 
         let request_id = UUID4::new();
+
         let command = RequestCommand::FundingRates(RequestFundingRates {
             instrument_ids,
             start,
@@ -6799,6 +6996,9 @@ impl DataActorCore {
     }
 
     pub(crate) fn begin_response(&self, request_id: &UUID4) -> Option<ResponseScope> {
+        if self.bar_warmup.defers_failure(request_id) {
+            return None;
+        }
         self.requests.borrow().begin(request_id)
     }
 
@@ -6812,27 +7012,61 @@ impl DataActorCore {
         response: &DataResponseEnvelope,
         scope: &ResponseScope,
     ) -> bool {
-        self.requests.borrow_mut().complete(response, scope)
+        if response.completed() && self.bar_warmup.defers_failure(response.correlation_id()) {
+            return false;
+        }
+
+        if !self.requests.borrow_mut().complete(response, scope) {
+            return false;
+        }
+
+        self.bar_warmup.complete(response);
+        true
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn bar_warmup(&self) -> &BarWarmupBuffer {
+        &self.bar_warmup
+    }
+
+    // Ready groups wait for the queued replay of the bars that completed requests released
     pub(crate) fn next_group_response(
         &self,
     ) -> Option<(
         DataResponseEnvelope,
         Option<TypedHandler<DataResponseEnvelope>>,
     )> {
+        if self.bar_warmup.replay_queued() {
+            return None;
+        }
         self.requests.borrow_mut().next_group_response()
     }
 
-    fn clear_pending_requests(&self) {
-        let (ids, mut handlers) = self.requests.borrow_mut().clear();
-        {
-            let bus = get_message_bus();
-            let mut bus = bus.borrow_mut();
-            handlers.extend(ids.iter().filter_map(|id| bus.take_response_handler(id)));
-        }
+    #[cfg(feature = "python")]
+    pub(crate) fn groups_await_replay(&self) -> bool {
+        self.bar_warmup.replay_queued() && self.requests.borrow().has_ready_groups()
+    }
 
-        drop(handlers);
+    // Returns whether groups that await the last queued replay need a group step behind it
+    #[cfg(feature = "python")]
+    pub(crate) fn claim_group_step(&self) -> bool {
+        let Some(registration) = registration_identity(&self.actor_id.inner()) else {
+            return false;
+        };
+        let replayed_through = self.bar_warmup.replayed_through();
+        self.requests
+            .borrow_mut()
+            .claim_group_step(replayed_through, registration)
+    }
+
+    // Returns the handlers of the cleared requests, whose destruction can run author code
+    fn clear_pending_requests(&self) -> Vec<TypedHandler<DataResponseEnvelope>> {
+        self.bar_warmup.clear();
+        let (ids, mut handlers) = self.requests.borrow_mut().clear();
+        let bus = get_message_bus();
+        let mut bus = bus.borrow_mut();
+        handlers.extend(ids.iter().filter_map(|id| bus.take_response_handler(id)));
+        handlers
     }
 
     /// Sends a fire-and-observe reconnect command.
@@ -6929,6 +7163,122 @@ impl DataActorNative for DataActorCore {
     }
 }
 
+fn deliver_actor<T, E>(actor_id: Ustr, event: &E, route: &str, handler: fn(&mut T, &E))
+where
+    T: DataActor + DataActorNative + Debug + 'static,
+    E: Payload,
+{
+    if !deliver(actor_id, event, handler) {
+        log::error!("Actor {actor_id} not found for {route} handling");
+    }
+}
+
+/// Publishes `data` on the custom data topic of `data_type`.
+#[doc(hidden)]
+pub fn publish_custom_data(data_type: &DataType, data: &CustomData) {
+    let topic = get_custom_topic(data_type);
+    msgbus::publish_any(topic, data);
+}
+
+/// Delivers `event` to the registered actor `actor_id` through `handler`.
+///
+/// Synchronous delivery, the default, runs `handler` before returning. When the hosting runtime
+/// selects queued delivery, this copies `event` and runs `handler` at a later callback drain. A
+/// Python component does not run `handler` under queued delivery: it queues the steps of its hooks
+/// through [`DataActor::queue`].
+///
+/// Returns `false` when no actor is registered under `actor_id`, so the caller can log the
+/// missing destination under its own log target. Synchronous delivery also returns `false` for
+/// an actor of another type. Queued delivery returns `true` for one and latches an invalid
+/// destination failure at the drain. `true` means only that the caller has no missing
+/// destination to report: queued delivery can still reject or drop the event.
+#[doc(hidden)]
+#[must_use]
+pub fn deliver<T, E>(actor_id: Ustr, event: &E, handler: fn(&mut T, &E)) -> bool
+where
+    T: DataActor + DataActorNative + Debug + 'static,
+    E: Payload,
+{
+    if !queued() {
+        let Some(mut actor) = try_get_actor_unchecked::<T>(&actor_id) else {
+            return false;
+        };
+
+        handler(&mut actor, event);
+        return true;
+    }
+
+    T::queue(actor_id, event, handler)
+}
+
+/// Queues the bars released by completed `update_subscriptions` requests under queued delivery.
+/// Each replayed bar counts as one callback delivery.
+///
+/// Synchronous delivery replays them in [`handle_released_bars`].
+pub(crate) fn queue_released_bars<T>(actor: &T)
+where
+    T: DataActor + DataActorNative + Component + Debug + 'static,
+{
+    if !queued() {
+        return;
+    }
+    let actor_id = actor.core().actor_id().inner();
+
+    if let Some(replay) = actor.core().bar_warmup.queue_replay() {
+        T::queue(actor_id, &replay, handle_released_bar::<T>);
+    }
+}
+
+// Delivers a replayed bar while it is still the next bar to replay, then the groups that waited
+// for the replay once it ends
+fn handle_released_bar<T>(actor: &mut T, replay: &BarReplay)
+where
+    T: DataActor + DataActorNative + Component + ?Sized,
+{
+    if let Some((bar, current)) = actor.core().bar_warmup.begin_replay(replay) {
+        let stale = actor.core().stale_delivery;
+        if !current {
+            actor.core_mut().stale_delivery = true;
+        }
+        actor.handle_bar(&bar);
+        actor.core().bar_warmup.finish_replay(replay);
+
+        // The groups below see the staleness of this callback, not of the bar
+        actor.core_mut().stale_delivery = stale;
+    }
+
+    actor.drain_request_groups();
+}
+
+/// Delivers to `actor` the live bars its completed `update_subscriptions` requests released
+/// that have no replay queued.
+///
+/// A bar that arrived before the actor's last lifecycle transition skips author hooks, like a
+/// queued delivery admitted before it.
+pub(crate) fn handle_released_bars<T>(actor: &mut T)
+where
+    T: DataActor + DataActorNative + Component + ?Sized,
+{
+    while let Some((bar, current, _replay)) = actor.core().bar_warmup.next_released() {
+        actor.core_mut().stale_delivery = !current;
+        StaleDelivery(&mut *actor).0.handle_bar(&bar);
+    }
+}
+
+// Clears the stale flag when the handler returns or unwinds
+struct StaleDelivery<'a, T: DataActorNative + ?Sized>(&'a mut T);
+
+impl<T: DataActorNative + ?Sized> Drop for StaleDelivery<'_, T> {
+    fn drop(&mut self) {
+        self.0.core_mut().stale_delivery = false;
+    }
+}
+
+struct Queued<T, E> {
+    event: E,
+    handler: fn(&mut T, &E),
+}
+
 fn check_timestamps(
     now: Timestamp,
     start: Option<Timestamp>,
@@ -6949,18 +7299,18 @@ fn check_timestamps(
     Ok(())
 }
 
-fn log_error(e: &anyhow::Error) {
+pub(crate) fn log_error(e: &anyhow::Error) {
     log::error!("{e}");
 }
 
-fn log_not_running<T>(msg: &T)
+pub(crate) fn log_not_running<T>(msg: &T)
 where
     T: Debug,
 {
     log::trace!("Received message when not running - skipping {msg:?}");
 }
 
-fn log_received<T>(msg: &T)
+pub(crate) fn log_received<T>(msg: &T)
 where
     T: Debug,
 {

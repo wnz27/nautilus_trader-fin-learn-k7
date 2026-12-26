@@ -19,8 +19,17 @@ When an event reaches a strategy, the system calls handlers in a fixed order. Th
 handler** runs before the **aggregate handler**, so you can handle events at either granularity or
 use both.
 
-A strategy passes events to its handlers **only while it is running**. Events that arrive before
-start or after stop are not dispatched.
+A strategy must be running when it starts handling an order or position event. It skips events that
+arrive before start or after stop.
+
+During queued delivery, Python checks again before the aggregate handler. If the specific handler
+stops the strategy, Python skips the aggregate handler for that event, even if the strategy resumes.
+Native Rust strategies call both handlers in the same callback, so the aggregate handler still runs
+if the specific handler stops the strategy.
+
+During a backtest or live run, a handler runs after the engine operation that published its event
+completes, so the cache can already include later events: `on_order_accepted` can find its order
+`FILLED`. See [Callback Queueing](../callback_queueing.md#state-a-handler-reads).
 
 Python data actors do not expose order event callbacks or the raw message bus. Use signals to send
 derived values from a strategy to a data actor. See
@@ -29,14 +38,14 @@ derived values from a strategy to a data actor. See
 ### Order events
 
 1. Specific handler (for example, `on_order_filled`).
-1. `on_order_event` (receives all order events).
+1. `on_order_event` (aggregate handler).
 
 ### Position events
 
 For the position lifecycle events dispatched to strategies:
 
 1. Specific handler (for example, `on_position_opened`).
-1. `on_position_event` (receives all dispatched position lifecycle events).
+1. `on_position_event` (aggregate handler).
 
 ### Time events
 
@@ -46,7 +55,8 @@ Timers and alerts produce `TimeEvent` objects. Pass a `callback` when calling `s
 If you omit the callback:
 
 - A callback previously registered under the same name is used when present.
-- Otherwise, the event is delivered to `on_time_event`.
+- Otherwise, the strategy's default handler calls `on_time_event` only if the strategy is running
+  when delivery begins.
 
 ## Order events
 
@@ -133,20 +143,21 @@ voided quantity.
 
 ## Position events
 
-Position lifecycle events describe cached position changes caused by fills and fill corrections.
-The `ExecutionEngine` processes each `OrderFilled`, updates or creates a position, and emits the
-corresponding lifecycle event.
+When the `ExecutionEngine` applies an `OrderFilled` to a position, it creates or updates the cached
+position and emits the corresponding lifecycle event. In live trading,
+[settlement at contract expiration](../positions.md#settlement-at-contract-expiration) can also
+close a position without a closing order or fill.
 
 When an `OrderFillVoided` corrects a locally applied fill, it rebuilds each affected cached position from its
 effective fill history. It does not emit an opposite fill. After publishing the correction, the engine emits
 `PositionChanged` for a corrected position that stays open or `PositionClosed` for one that is closed. An
 order-only correction does not produce a position event.
 
-| Event                                    | When it fires                                  | Handler               |
-| ---------------------------------------- | ---------------------------------------------- | --------------------- |
-| [`PositionOpened`](position_opened.md)   | A fill creates a new position.                 | `on_position_opened`  |
-| [`PositionChanged`](position_changed.md) | A fill or correction changes an open position. | `on_position_changed` |
-| [`PositionClosed`](position_closed.md)   | A fill or correction leaves quantity at zero.  | `on_position_closed`  |
+| Event                                    | When it fires                                               | Handler               |
+| ---------------------------------------- | ----------------------------------------------------------- | --------------------- |
+| [`PositionOpened`](position_opened.md)   | A fill creates a new position.                              | `on_position_opened`  |
+| [`PositionChanged`](position_changed.md) | A fill or correction changes an open position.              | `on_position_changed` |
+| [`PositionClosed`](position_closed.md)   | A fill, correction, or settlement leaves the position flat. | `on_position_closed`  |
 
 :::warning[PositionAdjusted never reaches a position handler]
 [`PositionAdjusted`](../positions.md#position-adjustments) records quantity or realized PnL changes
@@ -223,21 +234,26 @@ class.
 | `signed_qty`       | ✓      | ✓       | ✓      | Signed quantity (negative=short).            |
 | `quantity`         | ✓      | ✓       | ✓      | Unsigned position quantity.                  |
 | `peak_quantity`    | -      | ✓       | ✓      | Largest quantity held.                       |
-| `peak_qty`         | -      | ✓       | ✓      | Compatibility alias for `peak_quantity`.     |
-| `last_qty`         | ✓      | ✓       | ✓      | Quantity of the fill or correction.          |
-| `last_px`          | ✓      | ✓       | ✓      | Price of the fill or correction.             |
+| `last_qty`         | ✓      | ✓       | ✓      | Fill, correction, or settlement quantity.    |
+| `last_px`          | ✓      | ✓       | ✓      | Fill, correction, or settlement price.       |
 | `currency`         | ✓      | ✓       | ✓      | Position quote currency.                     |
 | `avg_px_open`      | ✓      | ✓       | ✓      | Average entry price.                         |
 | `avg_px_close`     | -      | ✓       | ✓      | Average exit price, if available.            |
 | `realized_return`  | -      | ✓       | ✓      | Realized return as a ratio.                  |
 | `realized_pnl`     | ✓      | ✓       | ✓      | Current-cycle realized PnL in cost currency. |
-| `unrealized_pnl`   | -      | ✓       | ✓      | Set to zero by the engine.                   |
+| `unrealized_pnl`   | -      | ✓       | ✓      | Unrealized PnL at `last_px`; zero on close.  |
 | `duration`         | -      | -       | ✓      | Time held in nanoseconds.                    |
 | `ts_opened`        | -      | ✓       | ✓      | Timestamp when position opened.              |
 | `ts_closed`        | -      | -       | ✓      | Timestamp when position closed.              |
 | `event_id`         | ✓      | ✓       | ✓      | Unique event identifier.                     |
 | `ts_event`         | ✓      | ✓       | ✓      | Timestamp of the triggering event.           |
 | `ts_init`          | ✓      | ✓       | ✓      | Timestamp when event was created.            |
+
+`to_dict()` returns a dictionary with the event class name in `type`. To restore an event, call
+`from_dict()` on the matching class, for example `PositionClosed.from_dict(values)`.
+
+Currency and PnL fields include currency codes. Register custom currencies with
+`Currency.register(...)` before restoring events that use them. An unknown code raises `ValueError`.
 
 ### Tracing orders to positions
 

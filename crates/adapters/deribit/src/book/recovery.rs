@@ -16,7 +16,7 @@
 //! Recovery episodes for Deribit order books over the shared runner.
 //!
 //! Each replacement sends [`HandlerCommand::RecoverBook`] back to the feed handler, which
-//! unsubscribes and resubscribes the book's channels, then completes once the venue confirms
+//! unsubscribes and resubscribes the book's channel, then completes once the venue confirms
 //! the resubscribe. The feed handler polls the returned work alongside commands and frames.
 
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -27,7 +27,7 @@ use nautilus_live::book::recovery::BookRecovery as Recovery;
 use super::sync::BookKey;
 use crate::websocket::{
     error::{DeribitWsError, should_retry_deribit_ws_error},
-    handler::HandlerCommand,
+    handler::{CommandSender, HandlerCommand},
 };
 
 pub(crate) type BookRecovery = Recovery<DeribitWsError>;
@@ -46,23 +46,23 @@ fn should_retry_book_recovery_error(error: &DeribitWsError) -> bool {
 pub(crate) fn recover(
     key: BookKey,
     recovery: Arc<BookRecovery>,
-    cmd_tx: tokio::sync::mpsc::UnboundedSender<HandlerCommand>,
+    cmd_tx: CommandSender,
     snapshot_timeout: Duration,
 ) -> BookWork {
     Box::pin(async move {
         recovery
             .run(
-                key.clone(),
+                key,
                 snapshot_timeout,
                 |cancel, gate| {
                     let cmd_tx = cmd_tx.clone();
                     let recovery = Arc::clone(&recovery);
-                    let (instrument, channel) = key.command_parts();
+                    let channel = key.channel();
+
                     async move {
                         let (completion, rx) = tokio::sync::oneshot::channel();
                         cmd_tx
                             .send(HandlerCommand::RecoverBook {
-                                instrument,
                                 channel,
                                 cancel,
                                 gate,

@@ -27,14 +27,49 @@ use crate::{
     enums::LiquiditySide,
     identifiers::InstrumentId,
     instruments::{Instrument, InstrumentAny},
+    orders::OrderAny,
     types::{Money, Price, Quantity},
 };
+
+/// Determines the commission for an order fill.
+pub trait FeeModel {
+    /// Calculates commission for a fill.
+    ///
+    /// For options, `underlying_px` is the price of the underlying instrument when available.
+    /// Pass `None` for other instruments or when the price is unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a required underlying price is missing or invalid, or if the
+    /// commission calculation fails.
+    fn get_commission(
+        &self,
+        order: &OrderAny,
+        fill_quantity: Quantity,
+        fill_px: Price,
+        instrument: &InstrumentAny,
+        underlying_px: Option<Price>,
+    ) -> anyhow::Result<Money>;
+
+    /// Checks the underlying price requirements before matching an option order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the model requires an underlying price and the supplied context is invalid.
+    fn validate_commission_context(
+        &self,
+        _instrument: &InstrumentAny,
+        _underlying_px: Option<Price>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
 
 /// Explicit maker/taker fee rates as a fraction of notional value.
 ///
 /// Rates are expressed as decimals (for example `0.001` is 0.1%). Negative
 /// maker rates represent rebates where the venue supports them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MakerTakerFeeRates {
     /// The maker fee rate.
     pub maker: Decimal,
@@ -79,7 +114,7 @@ impl MakerTakerFeeRates {
 /// Resolution is deterministic: an exact [`InstrumentId`] override wins, otherwise
 /// the default applies. Absent configuration is represented by the absence of a
 /// schedule (`None` at the owner), which is distinct from an explicit zero rate.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MakerTakerFeeSchedule {
     /// The default rates applied when no override matches.
     pub default: MakerTakerFeeRates,

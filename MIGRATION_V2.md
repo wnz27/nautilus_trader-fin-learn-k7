@@ -1149,6 +1149,20 @@ signature change does not add test-clock support to those adapters.
 Custom Rust cache database adapters used with live orders must implement the batch `index_order_clients`
 operation. The default trait implementation rejects non-empty claims.
 
+### Execution client sessions
+
+Replace these `ExecutionClientCore` calls in custom Rust execution clients:
+
+| Previous call             | Replacement                        |
+| ------------------------- | ---------------------------------- |
+| `core.is_connected()`     | `core.session_established()`       |
+| `core.is_disconnected()`  | `!core.session_established()`      |
+| `core.set_connected()`    | `core.set_session_established()`   |
+| `core.set_disconnected()` | `core.clear_session_established()` |
+
+The session flag can stay set while a transport reconnects. `ExecutionClient::is_connected()` reports
+readiness according to the client's implementation.
+
 ### Execution report tasks
 
 For Rust report-task callers, replace `task.result.await` with `(task.finish)()` on the core thread.
@@ -1321,9 +1335,9 @@ medians, minimum-to-maximum spread, v2/v1 ratios, and percentage gaps. The drive
   engine, on-the-fly downloads, custom data, or data frames.
 - **Custom statistics**: `BacktestNode` builds engines internally, so a custom portfolio statistic cannot be registered
   before a node run. Use `BacktestEngine` directly when a run needs one.
-- **Provider filters**: instrument-provider filter dictionaries are not a common v2 adapter contract. Hyperliquid v2
-  loads its configured instrument universe and does not accept the v1 `instrument_provider` field.
-  Check each adapter's Rust/PyO3 config rather than copying v1 provider examples.
+- **Provider filters**: check each adapter's Rust/PyO3 config for its supported filters. The Hyperliquid
+  data client accepts `instrument_provider.filters` with the v1 keys. See
+  [Hyperliquid instrument loading](docs/integrations/hyperliquid.md#instrument-loading).
 
 The [v2 roadmap][v2-roadmap] tracks the wider post-cutover surface. Release-specific breaking changes remain
 in [RELEASES.md][release-notes].

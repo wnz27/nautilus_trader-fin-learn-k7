@@ -86,7 +86,7 @@ pub(crate) fn validate_live_environment(environment: Environment) -> anyhow::Res
     clippy::struct_excessive_bools,
     reason = "config fields mirror the existing Python live data engine surface"
 )]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct LiveDataEngineConfig {
     /// If time bar aggregators will build and emit bars with no new market updates.
@@ -185,7 +185,7 @@ impl From<LiveDataEngineConfig> for DataEngineConfig {
     feature = "python",
     pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct LiveRiskEngineConfig {
     /// If all pre-trade risk checks should be bypassed.
@@ -402,7 +402,7 @@ pub(crate) fn duration_from_secs_f64(field: &str, value: f64) -> ConfigResult<Du
     clippy::struct_excessive_bools,
     reason = "config fields mirror the existing Python live execution engine surface"
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct LiveExecutionEngineConfig {
     /// If the cache should be loaded on initialization.
@@ -568,17 +568,17 @@ impl From<&LiveExecutionEngineConfig> for ExecutionManagerConfig {
     fn from(config: &LiveExecutionEngineConfig) -> Self {
         let filtered_client_order_ids: IndexSet<ClientOrderId> = config
             .filtered_client_order_ids
-            .clone()
+            .as_deref()
             .unwrap_or_default()
-            .into_iter()
+            .iter()
             .map(|value| ClientOrderId::from(value.as_str()))
             .collect();
 
         let reconciliation_instrument_ids: IndexSet<InstrumentId> = config
             .reconciliation_instrument_ids
-            .clone()
+            .as_deref()
             .unwrap_or_default()
-            .into_iter()
+            .iter()
             .map(InstrumentId::from)
             .collect();
 
@@ -624,7 +624,7 @@ impl From<&LiveExecutionEngineConfig> for ExecutionManagerConfig {
     feature = "python",
     pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoutingConfig {
     /// If the client should be registered as the default routing client.
@@ -643,7 +643,7 @@ pub struct RoutingConfig {
     feature = "python",
     pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct InstrumentProviderConfig {
     /// Whether to load all instruments on startup.
@@ -670,13 +670,13 @@ impl Default for InstrumentProviderConfig {
 /// Shared configuration for data clients registered with a live node.
 #[cfg_attr(
     feature = "python",
-    pyo3::pyclass(module = "nautilus_trader.live", subclass, from_py_object)
+    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
 #[cfg_attr(
     feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
+    pyo3::pyclass(module = "nautilus_trader.live", subclass, from_py_object)
 )]
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct DataClientConfig {
     /// If `DataClient` will emit bar updates when a new bar opens.
@@ -693,13 +693,13 @@ pub struct DataClientConfig {
 /// Shared configuration for execution clients registered with a live node.
 #[cfg_attr(
     feature = "python",
-    pyo3::pyclass(module = "nautilus_trader.live", subclass, from_py_object)
+    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
 #[cfg_attr(
     feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
+    pyo3::pyclass(module = "nautilus_trader.live", subclass, from_py_object)
 )]
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExecutionClientConfig {
     /// The client's instrument provider configuration.
@@ -719,7 +719,7 @@ pub struct ExecutionClientConfig {
     feature = "python",
     pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.live")
 )]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginConfig {
     /// Path to the plug-in cdylib. Relative paths resolve from the process working directory.
@@ -744,8 +744,8 @@ impl Default for PluginConfig {
 
 /// Configuration for live Nautilus system nodes.
 ///
-/// Connection, disconnection, and post-stop durations must fit in an unsigned 64-bit nanosecond
-/// count and in the platform's monotonic timer range.
+/// Connection, reconciliation, disconnection, and post-stop durations must fit in an unsigned
+/// 64-bit nanosecond count and in the platform's monotonic timer range.
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(module = "nautilus_trader.live", dict, from_py_object)
@@ -758,7 +758,7 @@ impl Default for PluginConfig {
     clippy::struct_excessive_bools,
     reason = "config fields mirror the existing Python live node surface"
 )]
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 pub struct LiveNodeConfig {
     /// The trading environment.
@@ -876,6 +876,7 @@ impl LiveNodeConfig {
         let now = dst::time::Instant::now();
         for (field, duration) in [
             ("timeout_connection", self.timeout_connection),
+            ("timeout_reconciliation", self.timeout_reconciliation),
             ("timeout_disconnection", self.timeout_disconnection),
             ("delay_post_stop", self.delay_post_stop),
         ] {
@@ -2390,5 +2391,38 @@ config = { strategy_id = "ExampleStrategy-001", threshold = 10 }
     fn live_node_config_default_has_no_event_store() {
         let config = LiveNodeConfig::default();
         assert!(config.event_store.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[rstest]
+    fn test_live_deadline_leaves_room_for_timer_rounding() {
+        let now = dst::time::Instant::now();
+        let mut duration = Duration::ZERO;
+        let mut step = Duration::MAX / 2;
+
+        // Find a duration within one millisecond of the platform's last representable deadline
+        while !step.is_zero() {
+            let candidate = duration + step;
+            if now.checked_add(candidate).is_some() {
+                duration = candidate;
+            }
+
+            step /= 2;
+        }
+
+        let deadline = now.checked_add(duration).unwrap();
+        let rounding = Duration::from_millis(1);
+        let near_limit = deadline.checked_sub(rounding).unwrap();
+        assert!(deadline.checked_add(rounding).is_none());
+        assert_eq!(
+            live_deadline(near_limit, rounding, "delay_post_stop")
+                .unwrap_err()
+                .to_string(),
+            "invalid LiveNodeConfig.delay_post_stop: duration exceeds the monotonic deadline range"
+        );
+        assert_eq!(
+            live_deadline(near_limit, Duration::ZERO, "delay_post_stop").unwrap(),
+            near_limit
+        );
     }
 }

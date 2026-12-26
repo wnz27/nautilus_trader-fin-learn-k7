@@ -15,8 +15,8 @@
 
 //! SBE decoders for Binance Spot user data stream events.
 //!
-//! Decodes schema 3:5 templates 601 (BalanceUpdateEvent), 603 (ExecutionReportEvent),
-//! 606 (ListStatusEvent), and 607 (OutboundAccountPositionEvent) into venue structs.
+//! Decodes schema 3:5 templates 601 (`BalanceUpdateEvent`), 603 (`ExecutionReportEvent`),
+//! 606 (`ListStatusEvent`), and 607 (`OutboundAccountPositionEvent`) into venue structs.
 //! Execution reports and account positions convert to Nautilus types in [`super::parse`].
 //! The Spot execution client dispatches list lifecycle updates directly.
 
@@ -63,7 +63,7 @@ const EXECUTION_REPORT_VAR_DATA_FIELDS: [&str; 6] = [
     "counter_symbol",
 ];
 
-/// Decodes an SBE ExecutionReportEvent (template 603) into a [`BinanceSpotExecutionReport`].
+/// Decodes an SBE `ExecutionReportEvent` (template 603) into a [`BinanceSpotExecutionReport`].
 ///
 /// The input buffer must include the 8-byte SBE message header.
 ///
@@ -266,8 +266,9 @@ pub fn decode_list_status(data: &[u8]) -> anyhow::Result<BinanceSpotListStatus> 
         schema_id == crate::spot::sbe::spot::SBE_SCHEMA_ID,
         "Wrong list status schema ID: {schema_id}"
     );
+    // Binance serves 3:6 on connections requesting 3:5. The list status layout is identical.
     anyhow::ensure!(
-        version <= crate::spot::sbe::spot::SBE_SCHEMA_VERSION,
+        version <= 6,
         "Unsupported list status schema version: {version}"
     );
 
@@ -439,7 +440,7 @@ fn execution_report_min_block_length(version: u16) -> usize {
     }
 }
 
-/// Decodes an SBE OutboundAccountPositionEvent (template 607) into a
+/// Decodes an SBE `OutboundAccountPositionEvent` (template 607) into a
 /// [`BinanceSpotAccountPositionMsg`].
 ///
 /// The input buffer must include the 8-byte SBE message header.
@@ -572,7 +573,7 @@ pub fn decode_account_position(data: &[u8]) -> anyhow::Result<BinanceSpotAccount
     })
 }
 
-/// Decodes an SBE BalanceUpdateEvent (template 601) into a [`BinanceSpotBalanceUpdateMsg`].
+/// Decodes an SBE `BalanceUpdateEvent` (template 601) into a [`BinanceSpotBalanceUpdateMsg`].
 ///
 /// The input buffer must include the 8-byte SBE message header.
 ///
@@ -1031,11 +1032,15 @@ mod tests {
     #[rstest]
     #[case::executing(false)]
     #[case::rejected(true)]
-    fn test_decode_list_status_exact_fixture(#[case] rejected: bool) {
+    fn test_decode_list_status_exact_fixture(
+        #[case] rejected: bool,
+        #[values(5_u16, 6)] version: u16,
+    ) {
         let name = if rejected { "rejected" } else { "executing" };
-        let data = crate::common::testing::load_fixture_bytes(&format!(
+        let mut data = crate::common::testing::load_fixture_bytes(&format!(
             "spot/user_data_sbe/list_status_{name}.sbe"
         ));
+        data[6..8].copy_from_slice(&version.to_le_bytes());
         let msg = decode_list_status(&data).unwrap();
         assert_eq!(
             msg,
@@ -1098,7 +1103,7 @@ mod tests {
     #[rstest]
     #[case::template(2, 607_u16)]
     #[case::schema(4, 2)]
-    #[case::version(6, 6)]
+    #[case::version(6, 7)]
     #[case::block(0, 28)]
     #[case::child_block(37, 7)]
     #[case::empty_group(39, 0)]

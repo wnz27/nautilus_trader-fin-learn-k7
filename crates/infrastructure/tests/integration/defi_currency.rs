@@ -384,7 +384,13 @@ mod redis_tests {
         cache::{RedisCacheConfig, RedisCacheDatabase, RedisCacheDatabaseAdapter},
         queries::DatabaseQueries,
     };
-    use nautilus_model::{events::OrderSnapshot, identifiers::TraderId};
+    use nautilus_model::{
+        accounts::AccountAny,
+        enums::AccountType,
+        events::{AccountState, OrderSnapshot},
+        identifiers::{AccountId, TraderId},
+        types::AccountBalance,
+    };
     use redis::AsyncCommands;
     use rstest::rstest;
 
@@ -845,6 +851,100 @@ mod redis_tests {
         );
     }
 
+    /// A token instrument's write stores the other currency it references, and leaves one already
+    /// stored as it is, expiration included.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn token_instrument_stores_its_other_currency() {
+        let key = format!("DEFI-{}", UUID4::new());
+        let mut database = adapter(&key, SerializationEncoding::Json).await;
+        let quote = Currency::new("ZZREF", 6, 0, "Reference", CurrencyType::Crypto);
+        let InstrumentAny::CurrencyPair(mut pair) = instrument(823_160, true) else {
+            unreachable!();
+        };
+        Currency::register(quote, false).unwrap();
+        pair.quote_currency = quote;
+        let first = pair.clone().into_any();
+        pair.quote_currency.name = "Renamed".into();
+
+        database.add_instrument(&first).unwrap();
+        let trader_key = database.database.trader_key.clone();
+        let quote_key = format!("{trader_key}:currencies:{}", quote.code);
+        let mut con = database.database.con.clone();
+        let stored: bool = con.expire(&quote_key, 3_600).await.unwrap();
+        database.add_instrument(&pair.into_any()).unwrap();
+
+        let currencies = database.load_currencies().await;
+        let expires_in: i64 = con.ttl(&quote_key).await.unwrap();
+        let keys: Vec<String> = con.keys(format!("{trader_key}:*")).await.unwrap();
+        let _: () = con.del(&keys).await.unwrap();
+        database.close().unwrap();
+
+        assert!(stored);
+        assert_eq!(currencies.unwrap()[&quote.code].name, quote.name);
+        assert!(expires_in > 0, "{expires_in}");
+        assert_eq!(
+            keys.len(),
+            4,
+            "instrument, contract and two currencies: {keys:?}"
+        );
+    }
+
+    /// A token's record is stored only with its contract, which an account write does not check.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn account_write_stores_no_token_record() {
+        let mut database = adapter(
+            &format!("DEFI-{}", UUID4::new()),
+            SerializationEncoding::Json,
+        )
+        .await;
+        let token = definitions(823_170)[0].currency().unwrap();
+        let account = AccountAny::from(AccountState::new(
+            AccountId::from("WALLET-001"),
+            AccountType::Wallet,
+            vec![AccountBalance::new(
+                Money::zero(token),
+                Money::zero(token),
+                Money::zero(token),
+            )],
+            vec![],
+            true,
+            UUID4::new(),
+            UnixNanos::default(),
+            UnixNanos::default(),
+            None,
+        ));
+
+        database.add_account(&account).unwrap();
+        let trader_key = database.database.trader_key.clone();
+        let mut con = database.database.con.clone();
+        database.close().unwrap();
+
+        let keys: Vec<String> = con.keys(format!("{trader_key}:*")).await.unwrap();
+        let _: () = con.del(&keys).await.unwrap();
+        assert_eq!(keys, [format!("{trader_key}:accounts:{}", account.id())]);
+    }
+
+    /// A token's record is stored only with its contract, so an instrument write stores no currency
+    /// outside its marker whose code can name a token.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn instrument_write_stores_no_record_for_a_code_that_can_name_a_token() {
+        let mut database = adapter(
+            &format!("DEFI-{}", UUID4::new()),
+            SerializationEncoding::Json,
+        )
+        .await;
+        let pair = instrument(823_180, false);
+
+        database.add_instrument(&pair).unwrap();
+        let trader_key = database.database.trader_key.clone();
+        let mut con = database.database.con.clone();
+        database.close().unwrap();
+
+        let keys: Vec<String> = con.keys(format!("{trader_key}:*")).await.unwrap();
+        let _: () = con.del(&keys).await.unwrap();
+        assert_eq!(keys, [format!("{trader_key}:instruments:{}", pair.id())]);
+    }
+
     #[rstest]
     #[case(SerializationEncoding::Json)]
     #[case(SerializationEncoding::MsgPack)]
@@ -1054,7 +1154,9 @@ mod redis_tests {
 #[cfg(feature = "postgres")]
 mod postgres_tests {
     use nautilus_infrastructure::sql::{
-        cache::PostgresCacheDatabase, pg::get_postgres_connect_options, queries::DatabaseQueries,
+        cache::{PostgresCacheConfig, PostgresCacheDatabase},
+        pg::get_postgres_connect_options,
+        queries::DatabaseQueries,
     };
     use nautilus_model::{
         enums::TriggerType,
@@ -1076,10 +1178,12 @@ mod postgres_tests {
             .unwrap_or_else(|| format!("defi_currency_{}", UUID4::new()).replace('-', "_"));
         let pool = pool(&schema, child.is_none()).await;
         if child.is_some() {
-            let error =
-                PostgresCacheDatabase::connect(Default::default(), TraderId::from("DEFI-001"))
-                    .await
-                    .unwrap_err();
+            let error = PostgresCacheDatabase::connect(
+                PostgresCacheConfig::default(),
+                TraderId::from("DEFI-001"),
+            )
+            .await
+            .unwrap_err();
 
             let missing = if missing_table {
                 "defi_currency.currency_id"
@@ -1137,10 +1241,12 @@ mod postgres_tests {
             .unwrap_or_else(|| format!("defi_currency_{}", UUID4::new()).replace('-', "_"));
         let pool = pool(&schema, child.is_none()).await;
         if child.is_some() {
-            let adapter =
-                PostgresCacheDatabase::connect(Default::default(), TraderId::from("DEFI-001"))
-                    .await
-                    .unwrap();
+            let adapter = PostgresCacheDatabase::connect(
+                PostgresCacheConfig::default(),
+                TraderId::from("DEFI-001"),
+            )
+            .await
+            .unwrap();
             let mut cache = Cache::new(None, Some(Box::new(adapter)));
             let error = cache.add_instrument(legacy_instrument()).unwrap_err();
             assert_eq!(cache.instrument(&InstrumentId::from("ABCABC.DEFI")), None);
@@ -1597,16 +1703,18 @@ mod postgres_tests {
             if mode == "scoped_archive" {
                 let position = closed_position(&legacy_instrument());
                 assert_ne!(position.trader_id, trader_id);
-                let archive =
-                    PostgresCacheDatabase::connect(Default::default(), position.trader_id)
-                        .await
-                        .unwrap();
+                let archive = PostgresCacheDatabase::connect(
+                    PostgresCacheConfig::default(),
+                    position.trader_id,
+                )
+                .await
+                .unwrap();
                 let mut cache = Cache::new(None, Some(Box::new(archive)));
                 cache.snapshot_position_encoded(&position).unwrap();
                 cache.dispose();
             }
 
-            let adapter = PostgresCacheDatabase::connect(Default::default(), trader_id)
+            let adapter = PostgresCacheDatabase::connect(PostgresCacheConfig::default(), trader_id)
                 .await
                 .unwrap();
             let mut cache = Cache::new(None, Some(Box::new(adapter)));

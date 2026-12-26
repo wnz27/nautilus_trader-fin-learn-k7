@@ -36,6 +36,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
     routing::{get, post},
 };
+use nautilus_network::websocket::TransportBackend;
 use serde_json::{Value, json};
 
 use super::{BybitEnvironment, BybitExecutionClientConfig, BybitProductType};
@@ -50,7 +51,9 @@ pub(super) struct TestServerState {
     pub(super) trade_batch_ret_code: Arc<AtomicUsize>,
     pub(super) trade_order_requests: Arc<AtomicUsize>,
     pub(super) trade_order_payloads: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    pub(super) place_order_payloads: Arc<tokio::sync::Mutex<Vec<Value>>>,
     pub(super) amend_order_payloads: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    pub(super) acknowledge_amend_order: Arc<AtomicBool>,
     pub(super) trade_order_req_id_present: Arc<AtomicBool>,
     pub(super) authenticated: Arc<AtomicBool>,
     pub(super) spot_fee_rate_gate: Arc<tokio::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
@@ -70,7 +73,7 @@ pub(super) struct TestServerState {
     pub(super) orders_realtime_requests: Arc<AtomicUsize>,
     pub(super) cancel_order_ret_code: Arc<AtomicUsize>,
     pub(super) cancel_order_requests: Arc<AtomicUsize>,
-    pub(super) cancel_order_reports: Arc<tokio::sync::Mutex<HashMap<String, VecDeque<Value>>>>,
+    pub(super) order_query_responses: Arc<tokio::sync::Mutex<HashMap<String, VecDeque<Value>>>>,
     pub(super) orders_history_requests: Arc<AtomicUsize>,
     pub(super) cancel_all_requests: Arc<AtomicUsize>,
     pub(super) execution_response: Arc<tokio::sync::Mutex<Option<Value>>>,
@@ -85,6 +88,9 @@ pub(super) struct TestServerState {
     pub(super) switch_mode_requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
     pub(super) set_leverage_requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
     pub(super) set_margin_mode_requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    pub(super) set_margin_mode_response: Arc<tokio::sync::Mutex<Option<(StatusCode, Value)>>>,
+    pub(super) account_info_response: Arc<tokio::sync::Mutex<Option<(StatusCode, Value)>>>,
+    pub(super) account_configuration_requests: Arc<tokio::sync::Mutex<Vec<&'static str>>>,
 }
 
 impl Default for TestServerState {
@@ -98,7 +104,9 @@ impl Default for TestServerState {
             trade_batch_ret_code: Arc::new(AtomicUsize::new(0)),
             trade_order_requests: Arc::new(AtomicUsize::new(0)),
             trade_order_payloads: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            place_order_payloads: Arc::default(),
             amend_order_payloads: Arc::default(),
+            acknowledge_amend_order: Arc::default(),
             trade_order_req_id_present: Arc::new(AtomicBool::new(false)),
             authenticated: Arc::new(AtomicBool::new(false)),
             spot_fee_rate_gate: Arc::default(),
@@ -118,7 +126,7 @@ impl Default for TestServerState {
             orders_realtime_requests: Arc::new(AtomicUsize::new(0)),
             cancel_order_ret_code: Arc::new(AtomicUsize::new(0)),
             cancel_order_requests: Arc::new(AtomicUsize::new(0)),
-            cancel_order_reports: Arc::default(),
+            order_query_responses: Arc::default(),
             orders_history_requests: Arc::default(),
             cancel_all_requests: Arc::new(AtomicUsize::new(0)),
             execution_response: Arc::default(),
@@ -133,6 +141,9 @@ impl Default for TestServerState {
             switch_mode_requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             set_leverage_requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             set_margin_mode_requests: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            set_margin_mode_response: Arc::default(),
+            account_info_response: Arc::default(),
+            account_configuration_requests: Arc::default(),
         }
     }
 }
@@ -333,7 +344,7 @@ async fn handle_get_orders_realtime(
     }
 
     if let Some(response) = state
-        .cancel_order_reports
+        .order_query_responses
         .lock()
         .await
         .get_mut(query.get("orderId").map_or("", String::as_str))
@@ -421,7 +432,11 @@ async fn handle_get_orders_realtime(
     Json(orders).into_response()
 }
 
-async fn handle_post_order(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
+async fn handle_post_order(
+    State(state): State<TestServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
     if !has_auth_headers(&headers) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -448,7 +463,7 @@ async fn handle_post_order(headers: HeaderMap, body: Bytes) -> impl IntoResponse
             .into_response();
     };
 
-    Json(json!({
+    let response = json!({
         "retCode": 0,
         "retMsg": "OK",
         "result": {
@@ -457,8 +472,9 @@ async fn handle_post_order(headers: HeaderMap, body: Bytes) -> impl IntoResponse
         },
         "retExtInfo": {},
         "time": 1_704_470_400_123_i64
-    }))
-    .into_response()
+    });
+    state.place_order_payloads.lock().await.push(order_req);
+    Json(response).into_response()
 }
 
 async fn handle_cancel_order(
@@ -513,11 +529,23 @@ async fn handle_amend_order(
     State(state): State<TestServerState>,
     headers: HeaderMap,
     body: Bytes,
-) -> StatusCode {
+) -> Response {
     assert!(has_auth_headers(&headers));
     let payload: Value = serde_json::from_slice(&body).unwrap();
+    let order_id = payload["orderId"].clone();
     state.amend_order_payloads.lock().await.push(payload);
-    StatusCode::NOT_FOUND
+
+    if state.acknowledge_amend_order.load(Ordering::Relaxed) {
+        Json(json!({
+            "retCode": 0,
+            "retMsg": "OK",
+            "result": {"orderId": order_id},
+            "time": 1_704_470_400_123_i64,
+        }))
+        .into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 async fn handle_cancel_all_orders(
@@ -563,6 +591,12 @@ async fn handle_switch_mode(
             .into_response();
     }
 
+    state
+        .account_configuration_requests
+        .lock()
+        .await
+        .push("switch-mode");
+
     if let Ok(value) = serde_json::from_slice::<Value>(&body) {
         state.switch_mode_requests.lock().await.push(value);
     }
@@ -589,6 +623,12 @@ async fn handle_set_leverage(
         )
             .into_response();
     }
+
+    state
+        .account_configuration_requests
+        .lock()
+        .await
+        .push("set-leverage");
 
     if let Ok(value) = serde_json::from_slice::<Value>(&body) {
         state.set_leverage_requests.lock().await.push(value);
@@ -617,8 +657,18 @@ async fn handle_set_margin_mode(
             .into_response();
     }
 
+    state
+        .account_configuration_requests
+        .lock()
+        .await
+        .push("set-margin-mode");
+
     if let Ok(value) = serde_json::from_slice::<Value>(&body) {
         state.set_margin_mode_requests.lock().await.push(value);
+    }
+
+    if let Some((status, response)) = state.set_margin_mode_response.lock().await.as_ref() {
+        return (*status, Json(response.clone())).into_response();
     }
 
     Json(json!({
@@ -629,6 +679,31 @@ async fn handle_set_margin_mode(
         "time": 1_704_470_400_123_i64,
     }))
     .into_response()
+}
+
+async fn handle_get_account_info(
+    State(state): State<TestServerState>,
+    headers: HeaderMap,
+) -> Response {
+    if !has_auth_headers(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"retCode": 10003, "retMsg": "Invalid API key", "result": {}})),
+        )
+            .into_response();
+    }
+
+    state
+        .account_configuration_requests
+        .lock()
+        .await
+        .push("account-info");
+
+    if let Some((status, response)) = state.account_info_response.lock().await.as_ref() {
+        return (*status, Json(response.clone())).into_response();
+    }
+
+    Json(load_test_data("http_get_account_info.json")).into_response()
 }
 
 async fn handle_post_repay(State(state): State<TestServerState>) -> impl IntoResponse {
@@ -983,6 +1058,7 @@ pub(super) fn create_test_router(state: TestServerState) -> Router {
         )
         .route("/v5/market/instruments-info", get(handle_get_instruments))
         .route("/v5/account/fee-rate", get(handle_get_fee_rate))
+        .route("/v5/account/info", get(handle_get_account_info))
         .route("/v5/account/wallet-balance", get(handle_get_wallet_balance))
         .route("/v5/position/list", get(handle_get_positions))
         .route("/v5/order/realtime", get(handle_get_orders_realtime))
@@ -1062,7 +1138,7 @@ pub(super) fn create_test_exec_config(addr: SocketAddr) -> BybitExecutionClientC
         futures_leverages: None,
         position_mode: None,
         margin_mode: None,
-        transport_backend: Default::default(),
+        transport_backend: TransportBackend::default(),
         ..Default::default()
     }
 }

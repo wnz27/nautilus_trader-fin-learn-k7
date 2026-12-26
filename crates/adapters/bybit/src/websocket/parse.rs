@@ -34,7 +34,9 @@ use nautilus_model::{
     identifiers::{AccountId, ClientOrderId, InstrumentId, PositionId, TradeId, VenueOrderId},
     instruments::{Instrument, any::InstrumentAny},
     reports::{FillReport, OrderStatusReport, PositionStatusReport},
-    types::{AccountBalance, Currency, MarginBalance, Money, Price, Quantity},
+    types::{
+        AccountBalance, Currency, MarginBalance, Money, Price, Quantity, fixed::FIXED_PRECISION,
+    },
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 
@@ -44,8 +46,8 @@ use super::{
         BybitWsAccountExecution, BybitWsAccountExecutionFast, BybitWsAccountOrder,
         BybitWsAccountPosition, BybitWsAccountWallet, BybitWsAuthResponse, BybitWsFrame,
         BybitWsKline, BybitWsLiquidation, BybitWsOrderResponse, BybitWsOrderbookDepthMsg,
-        BybitWsResponse, BybitWsSubscriptionMsg, BybitWsTickerLinear, BybitWsTickerOptionMsg,
-        BybitWsTrade,
+        BybitWsResponse, BybitWsSubscriptionMsg, BybitWsSubscriptionOptionMsg, BybitWsTickerLinear,
+        BybitWsTickerOptionMsg, BybitWsTrade,
     },
 };
 use crate::{
@@ -55,9 +57,11 @@ use crate::{
             BybitOrderSide, BybitOrderStatus, BybitPositionSide, BybitProductType, BybitTimeInForce,
         },
         parse::{
-            bybit_rejection_due_post_only, get_currency, make_hedge_venue_position_id,
-            parse_book_level, parse_bybit_order_type, parse_millis_timestamp,
-            parse_order_report_quantity, parse_price_with_precision, parse_quantity_with_precision,
+            bybit_rejection_due_post_only, get_currency, is_portfolio_margin,
+            make_hedge_venue_position_id, parse_book_level_with_precision, parse_bybit_order_type,
+            parse_exact_option_price, parse_instrument_price, parse_millis_timestamp,
+            parse_order_report_quantity, parse_portfolio_margin, parse_price_with_precision,
+            parse_quantity_with_precision,
         },
     },
     data_types::BybitLiquidation,
@@ -102,15 +106,27 @@ pub fn parse_bybit_ws_frame(value: serde_json::Value) -> BybitWsFrame {
         }
     }
 
-    if let Some(success) = value.get("success").and_then(serde_json::Value::as_bool) {
-        if success {
+    match value.get("success").and_then(serde_json::Value::as_bool) {
+        Some(_)
+            if value.get("type").and_then(serde_json::Value::as_str) == Some("COMMAND_RESP") =>
+        {
+            return serde_json::from_value::<BybitWsSubscriptionOptionMsg>(value.clone())
+                .map_or_else(
+                    |_| BybitWsFrame::Unknown(value),
+                    BybitWsFrame::SubscriptionOption,
+                );
+        }
+        Some(true) => {
             return serde_json::from_value::<BybitWsSubscriptionMsg>(value.clone())
                 .map_or_else(|_| BybitWsFrame::Unknown(value), BybitWsFrame::Subscription);
         }
-        return serde_json::from_value::<BybitWsResponse>(value.clone()).map_or_else(
-            |_| BybitWsFrame::Unknown(value),
-            BybitWsFrame::ErrorResponse,
-        );
+        Some(false) => {
+            return serde_json::from_value::<BybitWsResponse>(value.clone()).map_or_else(
+                |_| BybitWsFrame::Unknown(value),
+                BybitWsFrame::ErrorResponse,
+            );
+        }
+        None => {}
     }
 
     if let Some(topic) = value.get("topic").and_then(serde_json::Value::as_str) {
@@ -238,7 +254,13 @@ pub fn parse_ws_trade_tick(
     instrument: &InstrumentAny,
     ts_init: UnixNanos,
 ) -> anyhow::Result<TradeTick> {
-    let price = parse_price_with_precision(&trade.p, instrument.price_precision(), "trade.p")?;
+    let precision = instrument.price_precision();
+    let price = if matches!(instrument, InstrumentAny::CryptoOption(_)) {
+        parse_exact_option_price(&trade.p, precision, "trade.p")?
+    } else {
+        parse_price_with_precision(&trade.p, precision, "trade.p")?
+    };
+
     let size = parse_quantity_with_precision(&trade.v, instrument.size_precision(), "trade.v")?;
     let aggressor: AggressorSide = trade.taker_side.into();
     let trade_id = TradeId::new_checked(trade.i.as_str())
@@ -315,6 +337,7 @@ pub fn parse_orderbook_deltas(
     let instrument_id = instrument.id();
     let price_precision = instrument.price_precision();
     let size_precision = instrument.size_precision();
+    let exact_price = matches!(instrument, InstrumentAny::CryptoOption(_));
     let update_id = u64::try_from(depth.u)
         .context("received negative update id in Bybit order book message")?;
     let sequence = u64::try_from(depth.seq)
@@ -341,7 +364,14 @@ pub fn parse_orderbook_deltas(
     let mut processed = 0_usize;
 
     let mut push_level = |values: &[String], side: OrderSide| -> anyhow::Result<()> {
-        let (price, size) = parse_book_level(values, price_precision, size_precision, "orderbook")?;
+        let (price, size) = parse_book_level_with_precision(
+            values,
+            price_precision,
+            size_precision,
+            "orderbook",
+            exact_price,
+        )?;
+
         let action = if size.is_zero() {
             BookAction::Delete
         } else if is_snapshot {
@@ -410,6 +440,7 @@ pub fn parse_orderbook_quote(
     let ts_init = if ts_init.is_zero() { ts_event } else { ts_init };
     let price_precision = instrument.price_precision();
     let size_precision = instrument.size_precision();
+    let exact_price = matches!(instrument, InstrumentAny::CryptoOption(_));
     let bid = msg
         .data
         .b
@@ -420,8 +451,10 @@ pub fn parse_orderbook_quote(
         .a
         .first()
         .context("orderbook snapshot missing ask")?;
-    let (bid_price, bid_size) = parse_book_level(bid, price_precision, size_precision, "bid")?;
-    let (ask_price, ask_size) = parse_book_level(ask, price_precision, size_precision, "ask")?;
+    let (bid_price, bid_size) =
+        parse_book_level_with_precision(bid, price_precision, size_precision, "bid", exact_price)?;
+    let (ask_price, ask_size) =
+        parse_book_level_with_precision(ask, price_precision, size_precision, "ask", exact_price)?;
 
     QuoteTick::new_checked(
         instrument.id(),
@@ -461,10 +494,8 @@ pub fn parse_ticker_option_quote(
     let size_precision = instrument.size_precision();
 
     let data = &msg.data;
-    let bid_price =
-        parse_price_with_precision(&data.bid_price, price_precision, "ticker.bidPrice")?;
-    let ask_price =
-        parse_price_with_precision(&data.ask_price, price_precision, "ticker.askPrice")?;
+    let bid_price = parse_exact_option_price(&data.bid_price, price_precision, "ticker.bidPrice")?;
+    let ask_price = parse_exact_option_price(&data.ask_price, price_precision, "ticker.askPrice")?;
     let bid_size = parse_quantity_with_precision(&data.bid_size, size_precision, "ticker.bidSize")?;
     let ask_size = parse_quantity_with_precision(&data.ask_size, size_precision, "ticker.askSize")?;
 
@@ -547,7 +578,7 @@ pub fn parse_ticker_linear_funding(
 ///
 /// # Errors
 ///
-/// Returns an error if the mark_price field is missing or cannot be parsed.
+/// Returns an error if the `mark_price` field is missing or cannot be parsed.
 pub fn parse_ticker_linear_mark_price(
     data: &BybitWsTickerLinear,
     instrument: &InstrumentAny,
@@ -574,7 +605,7 @@ pub fn parse_ticker_linear_mark_price(
 ///
 /// # Errors
 ///
-/// Returns an error if the index_price field is missing or cannot be parsed.
+/// Returns an error if the `index_price` field is missing or cannot be parsed.
 pub fn parse_ticker_linear_index_price(
     data: &BybitWsTickerLinear,
     instrument: &InstrumentAny,
@@ -601,7 +632,7 @@ pub fn parse_ticker_linear_index_price(
 ///
 /// # Errors
 ///
-/// Returns an error if the mark_price field cannot be parsed.
+/// Returns an error if the `mark_price` field cannot be parsed.
 pub fn parse_ticker_option_mark_price(
     msg: &BybitWsTickerOptionMsg,
     instrument: &InstrumentAny,
@@ -609,11 +640,7 @@ pub fn parse_ticker_option_mark_price(
 ) -> anyhow::Result<MarkPriceUpdate> {
     let ts_event = parse_millis_i64(msg.ts, "ticker.ts")?;
 
-    let price = parse_price_with_precision(
-        &msg.data.mark_price,
-        instrument.price_precision(),
-        "mark_price",
-    )?;
+    let price = parse_exact_option_price(&msg.data.mark_price, FIXED_PRECISION, "mark_price")?;
 
     Ok(MarkPriceUpdate::new(
         instrument.id(),
@@ -627,7 +654,7 @@ pub fn parse_ticker_option_mark_price(
 ///
 /// # Errors
 ///
-/// Returns an error if the index_price field cannot be parsed.
+/// Returns an error if the `index_price` field cannot be parsed.
 pub fn parse_ticker_option_index_price(
     msg: &BybitWsTickerOptionMsg,
     instrument: &InstrumentAny,
@@ -635,11 +662,7 @@ pub fn parse_ticker_option_index_price(
 ) -> anyhow::Result<IndexPriceUpdate> {
     let ts_event = parse_millis_i64(msg.ts, "ticker.ts")?;
 
-    let price = parse_price_with_precision(
-        &msg.data.index_price,
-        instrument.price_precision(),
-        "index_price",
-    )?;
+    let price = parse_exact_option_price(&msg.data.index_price, FIXED_PRECISION, "index_price")?;
 
     Ok(IndexPriceUpdate::new(
         instrument.id(),
@@ -858,8 +881,7 @@ pub fn parse_ws_order_status_report(
     }
 
     if !order.price.is_empty() && order.price != "0" {
-        let price =
-            parse_price_with_precision(&order.price, instrument.price_precision(), "order.price")?;
+        let price = parse_instrument_price(&order.price, instrument, "order.price")?;
         report = report.with_price(price);
     }
 
@@ -871,11 +893,8 @@ pub fn parse_ws_order_status_report(
     }
 
     if !order.trigger_price.is_empty() && order.trigger_price != "0" {
-        let trigger_price = parse_price_with_precision(
-            &order.trigger_price,
-            instrument.price_precision(),
-            "order.triggerPrice",
-        )?;
+        let trigger_price =
+            parse_instrument_price(&order.trigger_price, instrument, "order.triggerPrice")?;
         report = report.with_trigger_price(trigger_price);
 
         // Set trigger_type for conditional orders
@@ -928,11 +947,7 @@ pub fn parse_ws_fill_report(
         instrument.size_precision(),
         "execution.execQty",
     )?;
-    let last_px = parse_price_with_precision(
-        &execution.exec_price,
-        instrument.price_precision(),
-        "execution.execPrice",
-    )?;
+    let last_px = parse_instrument_price(&execution.exec_price, instrument, "execution.execPrice")?;
 
     let liquidity_side = if execution.is_maker {
         LiquiditySide::Maker
@@ -1235,15 +1250,32 @@ pub fn parse_ws_account_state(
 ) -> anyhow::Result<AccountState> {
     let mut balances = Vec::new();
     let mut margins = Vec::new();
+    let portfolio_margin = is_portfolio_margin(
+        wallet
+            .coin
+            .iter()
+            .map(|coin| coin.total_position_mm.as_deref()),
+    );
 
     for coin_data in &wallet.coin {
         let currency = get_currency(coin_data.coin.as_str());
         let total_dec = coin_data.wallet_balance - coin_data.spot_borrow;
-        let locked_dec = coin_data.total_order_im + coin_data.total_position_im;
+
+        // Portfolio margin has no per-coin initial margin, so only spot orders lock coin balance
+        let locked_dec = if portfolio_margin {
+            coin_data.locked
+        } else {
+            coin_data.total_order_im + coin_data.total_position_im
+        };
 
         balances.push(AccountBalance::from_total_and_locked(
             total_dec, locked_dec, currency,
         )?);
+
+        // Portfolio margin reports margin only through the account totals
+        if portfolio_margin {
+            continue;
+        }
 
         // Sum position IM (reserved by open positions) and order IM (reserved by
         // pending orders) so the reported initial margin reflects either source.
@@ -1262,6 +1294,20 @@ pub fn parse_ws_account_state(
         }
     }
 
+    let mut info = None;
+
+    if portfolio_margin {
+        let (margin, portfolio_info) = parse_portfolio_margin(
+            &wallet.total_initial_margin,
+            &wallet.total_maintenance_margin,
+            &wallet.total_available_balance,
+            &wallet.account_im_rate,
+            &wallet.account_mm_rate,
+        )?;
+        margins.extend(margin);
+        info = portfolio_info;
+    }
+
     Ok(AccountState::new(
         account_id,
         AccountType::Margin, // Bybit unified account
@@ -1272,7 +1318,8 @@ pub fn parse_ws_account_state(
         ts_event,
         ts_init,
         None, // base_currency
-    ))
+    )
+    .with_info(info))
 }
 
 #[cfg(test)]
@@ -1289,6 +1336,7 @@ mod tests {
     };
     use rstest::rstest;
     use rust_decimal_macros::dec;
+    use serde_json::json;
 
     use super::*;
     use crate::{
@@ -1298,17 +1346,60 @@ mod tests {
                 parse_inverse_instrument, parse_linear_instrument, parse_option_instrument,
                 parse_spot_instrument,
             },
-            testing::load_test_json,
+            testing::{eth_option_definition, eth_option_instrument, load_test_json},
         },
         http::models::{
             BybitInstrumentInverseResponse, BybitInstrumentLinearResponse,
             BybitInstrumentOptionResponse, BybitInstrumentSpotResponse,
         },
         websocket::messages::{
-            BybitWsAccountExecutionMsg, BybitWsLiquidationMsg, BybitWsOrderbookDepthMsg,
-            BybitWsTickerLinearMsg, BybitWsTickerOptionMsg, BybitWsTradeMsg,
+            BybitWsAccountExecutionMsg, BybitWsAccountOrderMsg, BybitWsLiquidationMsg,
+            BybitWsOrderbookDepthMsg, BybitWsTickerLinearMsg, BybitWsTickerOptionMsg,
+            BybitWsTradeMsg,
         },
     };
+
+    #[rstest]
+    #[case(true, vec!["tickers.BTC-26MAR27-45000-C-USDT"], vec![])]
+    #[case(false, vec![], vec!["tickers.ETH-26MAR27-1400-C-USDT"])]
+    #[case(true, vec!["tickers.BTC-26MAR27-45000-C-USDT"], vec!["tickers.ETH-26MAR27-1400-C-USDT"])]
+    fn option_subscription_ack_routes_topic_results(
+        #[case] success: bool,
+        #[case] success_topics: Vec<&str>,
+        #[case] fail_topics: Vec<&str>,
+    ) {
+        let value = json!({
+            "success": success,
+            "conn_id": "dckf7d5thkicd0nov6tg-vd",
+            "data": { "successTopics": success_topics, "failTopics": fail_topics },
+            "type": "COMMAND_RESP",
+        });
+
+        let BybitWsFrame::SubscriptionOption(response) = parse_bybit_ws_frame(value) else {
+            panic!("Expected an option subscription acknowledgement");
+        };
+
+        assert_eq!(response.success, success);
+        assert_eq!(response.op, None);
+        assert_eq!(response.req_id, None);
+        assert_eq!(response.data.success_topics, success_topics);
+        assert_eq!(response.data.fail_topics, fail_topics);
+    }
+
+    #[rstest]
+    fn option_subscription_ack_rejects_malformed_topic_results() {
+        let value = json!({
+            "success": true,
+            "op": "subscribe",
+            "data": { "successTopics": "tickers.BTC-26MAR27-45000-C-USDT", "failTopics": [] },
+            "type": "COMMAND_RESP",
+        });
+
+        assert!(matches!(
+            parse_bybit_ws_frame(value.clone()),
+            BybitWsFrame::Unknown(unknown) if unknown == value,
+        ));
+    }
 
     const TS: UnixNanos = UnixNanos::new(1_700_000_000_000_000_000);
 
@@ -1628,6 +1719,69 @@ mod tests {
         assert_eq!(quote.ask_size, instrument.make_qty(5.1, None));
         assert_eq!(quote.ts_event, UnixNanos::new(1_672_917_511_074_000_000));
         assert_eq!(quote.ts_init, TS);
+    }
+
+    #[rstest]
+    fn parse_ws_option_book_and_quote_preserve_price_steps() {
+        let instrument = eth_option_instrument(TS);
+        let json = load_test_json("ws_orderbook_snapshot.json");
+        let mut book: BybitWsOrderbookDepthMsg = serde_json::from_str(&json).unwrap();
+        book.data.b = vec![vec!["4.99".to_string(), "1.5".to_string()]];
+        book.data.a = vec![vec!["5.000".to_string(), "2.2".to_string()]];
+        let deltas = parse_orderbook_deltas(&book, &instrument, TS).unwrap();
+        let bid = deltas.deltas[1].order;
+        let ask = deltas.deltas[2].order;
+
+        let json = load_test_json("ws_ticker_option.json");
+        let mut ticker: BybitWsTickerOptionMsg = serde_json::from_str(&json).unwrap();
+        ticker.data.bid_price = "4.79".to_string();
+        ticker.data.ask_price = "5.1".to_string();
+        ticker.data.bid_size = "1.5".to_string();
+        ticker.data.ask_size = "2.2".to_string();
+        let quote = parse_ticker_option_quote(&ticker, &instrument, TS).unwrap();
+
+        assert_eq!(deltas.instrument_id, instrument.id());
+        assert_eq!(deltas.deltas.len(), 3);
+        assert_eq!(bid.price.as_decimal(), dec!(4.99));
+        assert_eq!(ask.price.as_decimal(), dec!(5));
+        assert_eq!(bid.price.precision, 2);
+        assert_eq!(ask.price.precision, 2);
+        assert_eq!(quote.instrument_id, instrument.id());
+        assert_eq!(quote.bid_price.as_decimal(), dec!(4.79));
+        assert_eq!(quote.ask_price.as_decimal(), dec!(5.1));
+        assert_eq!(quote.bid_size.as_decimal(), dec!(1.5));
+        assert_eq!(quote.ask_size.as_decimal(), dec!(2.2));
+    }
+
+    #[rstest]
+    fn parse_ws_option_book_rejects_a_price_that_would_round() {
+        let instrument = eth_option_instrument(TS);
+        let json = load_test_json("ws_orderbook_snapshot.json");
+        let mut book: BybitWsOrderbookDepthMsg = serde_json::from_str(&json).unwrap();
+        book.data.b = vec![vec!["4.995".to_string(), "1.5".to_string()]];
+
+        let result = parse_orderbook_deltas(&book, &instrument, TS);
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "option orderbook='4.995' exceeds price precision 2"
+        );
+    }
+
+    #[rstest]
+    fn parse_ws_option_order_preserves_authoritative_price() {
+        let instrument = eth_option_instrument(TS);
+        let json = load_test_json("ws_account_order_option.json");
+        let mut message: BybitWsAccountOrderMsg = serde_json::from_str(&json).unwrap();
+        let order = &mut message.data[0];
+        order.price = "4.795".to_string();
+        order.avg_price = "4.7925".to_string();
+        let account_id = AccountId::new("BYBIT-001");
+        let report = parse_ws_order_status_report(order, &instrument, account_id, TS).unwrap();
+
+        assert_eq!(report.instrument_id, instrument.id());
+        assert_eq!(report.price.unwrap().as_decimal(), dec!(4.795));
+        assert_eq!(report.avg_px, Some(dec!(4.7925)));
     }
 
     #[rstest]
@@ -2382,6 +2536,78 @@ mod tests {
     }
 
     #[rstest]
+    fn parse_ws_wallet_portfolio_margin_into_account_state() {
+        let json = load_test_json("ws_account_wallet_portfolio_margin.json");
+        let mut msg: crate::websocket::messages::BybitWsAccountWalletMsg =
+            serde_json::from_str(&json).unwrap();
+        let wallet = &mut msg.data[0];
+        wallet.account_im_rate = "0.0123".to_string();
+        wallet.account_mm_rate = "0.0045".to_string();
+        // Per-coin initial margin must not add entries beside the account totals
+        wallet.coin[0].total_position_im = dec!(1.5);
+        wallet.coin[0].total_order_im = dec!(0.25);
+        let account_id = AccountId::new("BYBIT-001");
+        let ts_event = UnixNanos::new(1_796_208_271_100_000_000);
+
+        let state = parse_ws_account_state(wallet, account_id, ts_event, TS).unwrap();
+
+        let expected_balance = AccountBalance::new(
+            Money::from("49908.37595981 USDT"),
+            Money::from("5.5 USDT"),
+            Money::from("49902.87595981 USDT"),
+        );
+
+        let expected_margin = MarginBalance::new(
+            Money::from_decimal_exact(dec!(4.37964126), Currency::USD()).unwrap(),
+            Money::from_decimal_exact(dec!(3.64970105), Currency::USD()).unwrap(),
+            None,
+        );
+
+        let expected_info = nautilus_core::Params::new(indexmap::IndexMap::from([
+            (
+                "total_available_balance".to_string(),
+                serde_json::json!("99829.92183174"),
+            ),
+            ("account_im_rate".to_string(), serde_json::json!("0.0123")),
+            ("account_mm_rate".to_string(), serde_json::json!("0.0045")),
+        ]));
+
+        assert_eq!(state.account_id, account_id);
+        assert_eq!(state.account_type, AccountType::Margin);
+        assert_eq!(state.balances, vec![expected_balance]);
+        assert_eq!(state.margins, vec![expected_margin]);
+        assert_eq!(state.info, Some(expected_info));
+        assert!(state.is_reported);
+        assert_eq!(state.base_currency, None);
+        assert_eq!(state.ts_event, ts_event);
+        assert_eq!(state.ts_init, TS);
+    }
+
+    #[rstest]
+    fn parse_ws_wallet_regular_margin_ignores_coin_locked_and_account_totals() {
+        let json = load_test_json("ws_account_wallet.json");
+        let mut msg: crate::websocket::messages::BybitWsAccountWalletMsg =
+            serde_json::from_str(&json).unwrap();
+        let wallet = &mut msg.data[0];
+        wallet.coin[0].locked = dec!(0.0005);
+        let account_id = AccountId::new("BYBIT-001");
+
+        let state = parse_ws_account_state(wallet, account_id, TS, TS).unwrap();
+
+        let expected_margins = vec![
+            MarginBalance::new(Money::from("0.0001 BTC"), Money::from("0 BTC"), None),
+            MarginBalance::new(
+                Money::from("127.8573161 USDT"),
+                Money::from("12.78573161 USDT"),
+                None,
+            ),
+        ];
+        assert_eq!(state.balances[0].locked, Money::from("0.0001 BTC"));
+        assert_eq!(state.margins, expected_margins);
+        assert_eq!(state.info, None);
+    }
+
+    #[rstest]
     fn parse_ws_wallet_with_small_order_calculates_free_correctly() {
         // Regression test for issue where availableToWithdraw=0 caused all funds to appear locked
         // When a small order is placed, Bybit may report availableToWithdraw=0 due to margin calculations,
@@ -2489,7 +2715,8 @@ mod tests {
         let mark_price = parse_ticker_option_mark_price(&msg, &instrument, TS).unwrap();
 
         assert_eq!(mark_price.instrument_id, instrument.id());
-        assert_eq!(mark_price.value, instrument.make_price(7.86976724));
+        assert_eq!(mark_price.value.as_decimal(), dec!(7.86976724));
+        assert_eq!(mark_price.value.precision, FIXED_PRECISION);
         assert_eq!(mark_price.ts_init, TS);
     }
 
@@ -2502,8 +2729,36 @@ mod tests {
         let index_price = parse_ticker_option_index_price(&msg, &instrument, TS).unwrap();
 
         assert_eq!(index_price.instrument_id, instrument.id());
-        assert_eq!(index_price.value, instrument.make_price(16823.73));
+        assert_eq!(index_price.value.as_decimal(), dec!(16823.73));
+        assert_eq!(index_price.value.precision, FIXED_PRECISION);
         assert_eq!(index_price.ts_init, TS);
+    }
+
+    #[rstest]
+    fn test_option_mark_and_index_prices_remain_exact_as_instrument_precision_changes() {
+        let stepped = eth_option_instrument(TS);
+        let mut scalar = eth_option_definition();
+        scalar.price_filter.tick_size_step = None;
+        let scalar = parse_option_instrument(&scalar, TS, TS).unwrap();
+        let json = load_test_json("ws_ticker_option.json");
+        let mut message: BybitWsTickerOptionMsg = serde_json::from_str(&json).unwrap();
+        message.data.symbol = stepped.raw_symbol().inner();
+
+        let mark = parse_ticker_option_mark_price(&message, &scalar, TS).unwrap();
+        let index = parse_ticker_option_index_price(&message, &scalar, TS).unwrap();
+        message.data.mark_price = "7.87".to_string();
+        message.data.index_price = "16824".to_string();
+        let refreshed_mark = parse_ticker_option_mark_price(&message, &stepped, TS).unwrap();
+        let refreshed_index = parse_ticker_option_index_price(&message, &stepped, TS).unwrap();
+
+        assert_eq!(scalar.price_precision(), 1);
+        assert_eq!(stepped.price_precision(), 2);
+        assert_eq!(mark.value.as_decimal(), dec!(7.86976724));
+        assert_eq!(index.value.as_decimal(), dec!(16823.73));
+        assert_eq!(refreshed_mark.value.as_decimal(), dec!(7.87));
+        assert_eq!(refreshed_index.value.as_decimal(), dec!(16824));
+        assert_eq!(mark.value.precision, refreshed_mark.value.precision);
+        assert_eq!(index.value.precision, refreshed_index.value.precision);
     }
 
     #[rstest]

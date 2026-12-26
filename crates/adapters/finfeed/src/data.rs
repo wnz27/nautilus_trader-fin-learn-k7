@@ -90,29 +90,27 @@ const TASK_FORCE: Duration = Duration::from_secs(2);
 ///
 /// Historical series require a start and share the configured attempt budget.
 ///
-/// - Trades and quotes retrieve covering UTC hours with checked overlapping continuation, then filter
-///   and order records by exposed timestamps. Completeness under provider processing-time selection
-///   remains unverified.
+/// - Trades and quotes follow whole-hour cursors, then filter and order records by exposed
+///   timestamps. File availability and timing can leave gaps.
 /// - Quotes use entry time for `ts_event` and receive time for `ts_init`.
-/// - Trades use their sole timestamp for both fields and infer no aggressor side.
+/// - Trades use the exchange timestamp for `ts_event` and the provider processing timestamp for
+///   `ts_init`, falling back to the exchange timestamp. Trades infer no aggressor side.
 /// - Bars continue from validated period ends, including short nonempty pages, and emit only complete
 ///   external OHLCV periods contained in the requested window.
 ///
 /// # Historical Books
 ///
-/// Historical L2 books use hour-boundary selectors with checked overlapping continuation and replay
-/// returned records from a snapshot seed assumed to be complete. Source coverage, bounded timestamp
-/// delay, and continuity remain assumptions.
+/// Historical L2 books follow whole-hour cursors and replay the returned records from a snapshot
+/// seed. Source coverage, bounded timestamp delay, and book-state continuity remain assumptions.
 ///
-/// - Numeric actions `0`, `1`, and `3` mean relative ADD, absolute SET, and replacement snapshot.
+/// - Actions `0`, `1`, `2`, and `3` mean relative ADD, absolute SET, relative SUB, and replacement.
 /// - Source order and exchange timestamps are preserved. Each completed group's derived `ts_init`
 ///   is the cumulative maximum of processing clocks when present and exchange clocks otherwise.
 ///   Seed placement and window bounds use this ordering clock, not measured receipt time.
 /// - Series begin with a generated replacement at start. Point snapshots select an `end` timestamp
 ///   in request params.
-/// - Changed or noncontiguous overlap, nonprogress, exhausted allowance, missing seeds, rewound lower
-///   selectors at or past their hourly upper bound, and unsupported actions fail without
-///   partial delivery.
+/// - Invalid cursors, exhausted allowance, missing seeds, and invalid or unsupported actions fail
+///   without partial delivery.
 ///
 /// # Validation and Failures
 ///
@@ -221,7 +219,7 @@ impl DataClient for FinFeedDataClient {
     }
 
     fn is_connected(&self) -> bool {
-        self.publication.lock().connected
+        self.publication.lock().session_established
     }
 
     fn is_disconnected(&self) -> bool {
@@ -245,7 +243,7 @@ impl DataClient for FinFeedDataClient {
         let http = Arc::clone(&self.http);
         let publication = Arc::clone(&self.publication);
         let guard = TaskGroupGuard::new(&[&self.session_tasks, &self.command_tasks], move || {
-            publication.lock().connected = false;
+            publication.lock().session_established = false;
             http.cancel();
         });
 
@@ -305,7 +303,7 @@ impl DataClient for FinFeedDataClient {
             }
 
             self.provider = Arc::new(tokio::sync::Mutex::new(provider));
-            state.connected = true;
+            state.session_established = true;
             state.polling.restore();
         }
 
@@ -784,7 +782,7 @@ impl FinFeedDataClient {
         F: Future<Output = anyhow::Result<()>> + Send + 'static,
     {
         let state = self.publication.lock();
-        anyhow::ensure!(state.connected, "FinFeed client is disconnected");
+        anyhow::ensure!(state.session_established, "FinFeed client is disconnected");
         let cancellation = self.command_tasks.cancellation_token();
 
         self.command_tasks.spawn(async move {
@@ -804,7 +802,7 @@ impl FinFeedDataClient {
 
     fn begin_shutdown(&self) {
         let mut state = self.publication.lock();
-        state.connected = false;
+        state.session_established = false;
         self.session_tasks.begin_shutdown();
         self.command_tasks.begin_shutdown();
         self.http.cancel();
@@ -864,14 +862,14 @@ impl Drop for FinFeedDataClient {
 
 #[derive(Debug, Default)]
 struct Publication {
-    connected: bool,
+    session_established: bool,
     instruments: HashMap<InstrumentId, BinaryOption>,
     polling: poll::Polling,
 }
 
 impl Publication {
     fn loaded(&self, id: InstrumentId) -> anyhow::Result<&BinaryOption> {
-        anyhow::ensure!(self.connected, "FinFeed client is disconnected");
+        anyhow::ensure!(self.session_established, "FinFeed client is disconnected");
         self.instruments
             .get(&id)
             .with_context(|| format!("{id} is not a loaded FinFeed instrument"))
@@ -917,7 +915,10 @@ fn publish(
     instruments: Vec<BinaryOption>,
 ) -> anyhow::Result<()> {
     let mut state = state.lock();
-    anyhow::ensure!(state.connected, "FinFeed request generation is closed");
+    anyhow::ensure!(
+        state.session_established,
+        "FinFeed request generation is closed"
+    );
 
     for instrument in &instruments {
         let instrument = InstrumentAny::from(instrument.clone());
@@ -1330,7 +1331,7 @@ mod tests {
         let instrument = parse_instrument(&source, UnixNanos::from(0)).unwrap();
         {
             let mut state = client.publication.lock();
-            state.connected = true;
+            state.session_established = true;
 
             for id in ["first_NO.FINFEED_POLYMARKET", "last_NO.FINFEED_POLYMARKET"] {
                 let mut instrument = instrument.clone();
@@ -1359,7 +1360,7 @@ mod tests {
             FinFeedDataClient::new(ClientId::from("FINFEED"), config, sender.into()).unwrap();
         let state = Arc::clone(&client.publication);
         let sender = client.sender.clone();
-        state.lock().connected = true;
+        state.lock().session_established = true;
         let response = DataResponse::Instruments(InstrumentsResponse::new(
             UUID4::new(),
             ClientId::from("FINFEED"),
@@ -1376,7 +1377,7 @@ mod tests {
             DataEvent::Response(_)
         ));
         drop(client);
-        assert!(!state.lock().connected);
+        assert!(!state.lock().session_established);
         let error = publish(&state, &sender, response, Vec::new()).unwrap_err();
         assert_eq!(error.to_string(), "FinFeed request generation is closed");
         assert!(receiver.try_recv().is_err());

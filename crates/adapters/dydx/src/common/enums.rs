@@ -19,7 +19,7 @@ use nautilus_model::{
     data::BarSpecification,
     enums::{
         BarAggregation, LiquiditySide, MarketStatusAction, OrderSide, OrderStatus, OrderType,
-        PositionSide,
+        PositionSide, PriceType,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -29,14 +29,14 @@ use crate::{error::DydxError, grpc::types::ChainId};
 
 /// dYdX order status throughout its lifecycle.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -74,14 +74,14 @@ impl From<DydxOrderStatus> for OrderStatus {
 
 /// dYdX time-in-force specifications.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -99,14 +99,14 @@ pub enum DydxTimeInForce {
 
 /// dYdX order side.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -148,14 +148,14 @@ impl From<DydxOrderSide> for OrderSide {
 
 /// dYdX order type.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -266,14 +266,14 @@ impl From<DydxOrderType> for OrderType {
 
 /// dYdX order execution type.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -293,7 +293,7 @@ pub enum DydxOrderExecution {
 
 /// dYdX order flags (bitfield).
 #[derive(
-    Copy, Clone, Debug, Display, PartialEq, Eq, Hash, AsRefStr, EnumIter, Serialize, Deserialize,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, EnumIter, Serialize, Deserialize,
 )]
 pub enum DydxOrderFlags {
     /// Short-term order (0).
@@ -310,14 +310,14 @@ pub enum DydxOrderFlags {
 /// falls below/rises above trigger for sell/buy) or take-profit
 /// (triggers in opposite direction).
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -335,14 +335,14 @@ pub enum DydxConditionType {
 
 /// dYdX asset position side (spot/margin balance).
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -367,14 +367,14 @@ impl From<DydxPositionSide> for PositionSide {
 
 /// dYdX position status.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -400,14 +400,14 @@ impl DydxPositionStatus {
 
 /// dYdX perpetual market status.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -449,14 +449,14 @@ impl From<DydxMarketStatus> for MarketStatusAction {
 
 /// dYdX fill type.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -481,14 +481,14 @@ pub enum DydxFillType {
 
 /// dYdX liquidity side (maker/taker).
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -523,14 +523,14 @@ impl From<LiquiditySide> for DydxLiquidity {
 
 /// dYdX ticker type for market data.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -549,14 +549,14 @@ pub enum DydxTickerType {
 ///
 /// Represents the type of trade execution on dYdX.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -583,14 +583,14 @@ pub enum DydxTradeType {
 
 /// dYdX transfer types.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -614,17 +614,17 @@ pub enum DydxTransferType {
 
 /// dYdX candlestick resolution.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
-    IntoStaticStr,
+    Display,
     EnumIter,
     EnumString,
+    IntoStaticStr,
     Serialize,
     Deserialize,
 )]
@@ -671,8 +671,14 @@ impl DydxCandleResolution {
     ///
     /// # Errors
     ///
-    /// Returns an error if the step/aggregation combination is not supported.
+    /// Returns an error if the price type is `MARK` or `INDEX`, or if the interval is unsupported.
     pub fn from_bar_spec(spec: &BarSpecification) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !matches!(spec.price_type, PriceType::Mark | PriceType::Index),
+            "dYdX trade candles do not support {} bars",
+            spec.price_type
+        );
+
         match spec.step.get() {
             1 => match spec.aggregation {
                 BarAggregation::Minute => Ok(Self::OneMinute),
@@ -696,15 +702,15 @@ impl DydxCandleResolution {
 ///
 /// This selects the underlying Cosmos chain for transaction submission.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
     Default,
-    Display,
     PartialEq,
     Eq,
     Hash,
     AsRefStr,
+    Display,
     EnumIter,
     EnumString,
     Serialize,
@@ -714,6 +720,10 @@ impl DydxCandleResolution {
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(
     feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.dydx")
+)]
+#[cfg_attr(
+    feature = "python",
     pyo3::pyclass(
         eq,
         eq_int,
@@ -721,10 +731,6 @@ impl DydxCandleResolution {
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE",
     )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.dydx")
 )]
 pub enum DydxNetwork {
     /// dYdX mainnet (dydx-mainnet-1).
@@ -759,6 +765,19 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+
+    #[rstest]
+    #[case(PriceType::Mark)]
+    #[case(PriceType::Index)]
+    fn test_candle_resolution_rejects_reference_candles(#[case] price_type: PriceType) {
+        let spec = BarSpecification::new(1, BarAggregation::Minute, price_type);
+        let error = DydxCandleResolution::from_bar_spec(&spec).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("dYdX trade candles do not support {price_type} bars")
+        );
+    }
 
     #[rstest]
     fn test_reference_enums_tolerate_unmodeled_values() {

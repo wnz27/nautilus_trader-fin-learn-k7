@@ -32,7 +32,7 @@ use crate::defi::{
 pub const BLOCK_SCOPED_SNAPSHOT_INDEX: u32 = i32::MAX as u32;
 
 /// Represents the precise position of an event within a blockchain.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockPosition {
     /// The block number (height) in the blockchain where the event occurred.
     pub number: u64,
@@ -69,7 +69,7 @@ impl BlockPosition {
 }
 
 /// Represents an Ethereum-compatible blockchain block with essential metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
     feature = "python",
@@ -417,6 +417,7 @@ mod tests {
                 Ok(rpc_response) => rpc_response.params.result,
                 Err(e) => panic!("Failed to deserialize block response with error {e}"),
             };
+
         block.set_chain(Blockchain::Ethereum);
 
         assert_eq!(
@@ -453,6 +454,7 @@ mod tests {
                 Ok(rpc_response) => rpc_response.params.result,
                 Err(e) => panic!("Failed to deserialize block response with error {e}"),
             };
+
         block.set_chain(Blockchain::Polygon);
 
         assert_eq!(
@@ -488,6 +490,7 @@ mod tests {
                 Ok(rpc_response) => rpc_response.params.result,
                 Err(e) => panic!("Failed to deserialize block response with error {e}"),
             };
+
         block.set_chain(Blockchain::Base);
 
         assert_eq!(
@@ -524,6 +527,7 @@ mod tests {
                 Ok(rpc_response) => rpc_response.params.result,
                 Err(e) => panic!("Failed to deserialize block response with error {e}"),
             };
+
         block.set_chain(Blockchain::Arbitrum);
 
         assert_eq!(

@@ -73,7 +73,7 @@ pub(super) async fn run(
 
         let (revision, instrument) = {
             let state = state.lock();
-            if !state.connected {
+            if !state.session_established {
                 return;
             }
 
@@ -113,7 +113,7 @@ pub(super) async fn run(
         };
 
         let mut state = state.lock();
-        if !state.connected {
+        if !state.session_established {
             return;
         }
 
@@ -456,7 +456,7 @@ impl Polling {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Feed {
     Activity,
     Book,
@@ -671,7 +671,7 @@ async fn request(
     let future = async {
         {
             let state = state.lock();
-            if !state.connected
+            if !state.session_established
                 || !state
                     .polling
                     .schedule(id, feed)
@@ -706,7 +706,7 @@ async fn request(
                         .map_err(|e| Error::Validation(e.to_string()))?
                         .clone();
                     let mut state = state.lock();
-                    if !state.connected {
+                    if !state.session_established {
                         return Err(Error::Response("OHLCV subscription changed"));
                     }
 
@@ -750,7 +750,7 @@ async fn request(
             result = &mut future => return Some(result),
             () = changed.notified() => {
                 let state = state.lock();
-                if !state.connected || !state.polling.schedule(id, feed).is_some_and(|schedule| schedule.revision == revision) {
+                if !state.session_established || !state.polling.schedule(id, feed).is_some_and(|schedule| schedule.revision == revision) {
                     return None;
                 }
             }
@@ -794,7 +794,7 @@ fn publish(
 
     if let Some(ids) = &mut scope.trade_ids {
         let records = batch.trades.get_or_insert_with(Vec::new);
-        records.sort_by_key(|trade| trade.timestamp);
+        records.sort_by_key(parse::trade_processing_time);
         for record in records {
             match parse::trade(record, instrument) {
                 Ok(tick) if !ids.contains(&tick.trade_id) => {
@@ -1201,7 +1201,7 @@ mod tests {
         let id = instrument().id;
 
         let mut publication = Publication {
-            connected: true,
+            session_established: true,
             ..Default::default()
         };
 
@@ -1213,7 +1213,7 @@ mod tests {
             .revision;
 
         match reason {
-            "disconnected" => publication.connected = false,
+            "disconnected" => publication.session_established = false,
             "removed" => publication.polling.deactivate(id),
             "revision" => publication.polling.refresh(id),
             _ => unreachable!(),

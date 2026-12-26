@@ -27,16 +27,24 @@ create_case() {
   mkdir -p \
     "$case_dir/crates/live/src/execution" \
     "$case_dir/crates/execution/src/matching_engine" \
+    "$case_dir/crates/adapters/aperiodic/src/http" \
+    "$case_dir/crates/adapters/aperiodic/src/websocket" \
     "$case_dir/crates/adapters/coinapi/src/http" \
     "$case_dir/crates/adapters/coinapi/src/websocket" \
     "$case_dir/crates/adapters/finfeed/src/data" \
     "$case_dir/crates/adapters/finfeed/src/http" \
+    "$case_dir/crates/adapters/gridnews/src" \
     "$case_dir/crates/adapters/okx/src/book" \
     "$case_dir/crates/adapters/okx/src/common" \
     "$case_dir/crates/adapters/okx/src/http" \
     "$case_dir/crates/adapters/okx/src/websocket"
   : > "$case_dir/crates/live/src/execution/manager.rs"
   : > "$case_dir/crates/execution/src/matching_engine/mod.rs"
+  for adapter_path in \
+    config.rs data.rs http/client.rs http/history.rs http/parse.rs loaders.rs parquet.rs \
+    websocket/client.rs websocket/replay.rs; do
+    : > "$case_dir/crates/adapters/aperiodic/src/$adapter_path"
+  done
   for adapter_path in \
     config.rs data.rs loaders.rs \
     http/client.rs http/models.rs http/query.rs \
@@ -47,6 +55,9 @@ create_case() {
     config.rs data.rs history.rs parse.rs data/poll.rs loaders.rs \
     http/client.rs http/models.rs http/query.rs instruments.rs; do
     : > "$case_dir/crates/adapters/finfeed/src/$adapter_path"
+  done
+  for adapter_path in config.rs data.rs http.rs stream.rs; do
+    : > "$case_dir/crates/adapters/gridnews/src/$adapter_path"
   done
   for adapter_path in \
     book/sync.rs config.rs data.rs execution.rs \

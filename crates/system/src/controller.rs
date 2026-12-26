@@ -19,7 +19,7 @@ use nautilus_common::{
     actor::{
         DataActor, DataActorCore, DataActorNative,
         data_actor::{DataActorConfig, ImportableActorConfig},
-        registry::try_get_actor_unchecked,
+        registry::ActorEntry,
     },
     component::Component,
     msgbus::{Endpoint, MStr, TypedHandler, get_message_bus},
@@ -80,6 +80,17 @@ impl Controller {
     ///
     /// Returns an error if the requested lifecycle operation fails.
     pub fn execute(&mut self, command: ControllerCommand) -> anyhow::Result<()> {
+        // Nested lifecycle commands can share an outer read borrow
+        let busy = match &command {
+            ControllerCommand::StartActor(_)
+            | ControllerCommand::StopActor(_)
+            | ControllerCommand::StartStrategy(_)
+            | ControllerCommand::ExitMarket(_) => self.trader.try_borrow().is_err(),
+            _ => self.trader.try_borrow_mut().is_err(),
+        };
+
+        anyhow::ensure!(!busy, "Trader is busy");
+
         match command {
             ControllerCommand::CreateActor(command) => self
                 .create_actor_from_config(&command.actor_config, command.start)
@@ -362,12 +373,25 @@ impl Controller {
     fn register_execute_endpoint(&self) {
         let controller_id = self.core.actor_id().inner();
         let handler = TypedHandler::from(move |command: &ControllerCommand| {
-            if let Some(mut controller) = try_get_actor_unchecked::<Self>(&controller_id) {
-                if let Err(e) = controller.execute(command.clone()) {
-                    log::error!("Controller command failed for {controller_id}: {e}");
-                }
-            } else {
+            let Some(entry) = ActorEntry::<Self>::find(&controller_id) else {
                 log::error!("Controller {controller_id} not found for command handling");
+                return;
+            };
+
+            // The command runs with access released, so a hook it runs can send another command
+            let detached = entry.read(|controller| {
+                let config = DataActorConfig {
+                    actor_id: Some(controller.core.actor_id()),
+                    ..Default::default()
+                };
+
+                Self::new(controller.trader.clone(), Some(config))
+            });
+
+            match detached.map(|mut controller| controller.execute(command.clone())) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => log::error!("Controller command failed for {controller_id}: {e}"),
+                Err(e) => log::error!("Cannot access controller {controller_id}: {e}"),
             }
         });
 
@@ -442,14 +466,24 @@ mod tests {
     #[cfg(feature = "python")]
     use nautilus_common::python::actor::{PyDataActor, PyDataActorInner};
     use nautilus_common::{
-        actor::data_actor::ImportableActorConfig,
+        actor::{
+            QueuedCallbackScope, data_actor::ImportableActorConfig,
+            registry::try_get_actor_unchecked,
+        },
         cache::Cache,
         clock::VirtualClock,
+        component::component_state,
         enums::{ComponentState, Environment},
         msgbus::{MessageBus, set_message_bus},
     };
     use nautilus_core::{UUID4, UnixNanos};
-    use nautilus_model::{identifiers::TraderId, stubs::TestDefault};
+    use nautilus_model::{
+        enums::OrderSide,
+        identifiers::{ClientOrderId, InstrumentId, OrderListId, TraderId},
+        orders::Order,
+        stubs::TestDefault,
+        types::Quantity,
+    };
     use nautilus_portfolio::portfolio::Portfolio;
     #[cfg(feature = "python")]
     use nautilus_trading::python::strategy::{PyStrategy, PyStrategyInner};
@@ -597,6 +631,12 @@ mod tests {
     });
 
     fn create_running_controller() -> (Rc<RefCell<Trader>>, ActorId) {
+        create_running_controller_with_cache(Rc::new(RefCell::new(Cache::default())))
+    }
+
+    fn create_running_controller_with_cache(
+        cache: Rc<RefCell<Cache>>,
+    ) -> (Rc<RefCell<Trader>>, ActorId) {
         let trader_id = TraderId::test_default();
         let instance_id = UUID4::new();
         let clock_factory = ClockFactory::test_default();
@@ -617,7 +657,6 @@ mod tests {
         )));
         set_message_bus(msgbus);
 
-        let cache = Rc::new(RefCell::new(Cache::new(None, None)));
         let portfolio = Rc::new(RefCell::new(Portfolio::new(
             clock.clone(),
             cache.clone(),
@@ -1320,6 +1359,263 @@ class FailingStrategy(CommandStrategy):
         trader.borrow_mut().dispose_components().unwrap();
     }
 
+    fn create_running_strategy(controller_id: ActorId, strategy_id: &str) -> StrategyId {
+        let controller = try_get_actor_unchecked::<Controller>(&controller_id.inner()).unwrap();
+        controller
+            .create_strategy(
+                TestStrategy::new(StrategyConfig {
+                    strategy_id: Some(StrategyId::from(strategy_id)),
+                    ..Default::default()
+                }),
+                true,
+            )
+            .unwrap()
+    }
+
+    /// Submits one order, then a list of two, and returns the IDs the order factory generated.
+    fn submit_order_and_list(strategy_id: StrategyId) -> (Vec<ClientOrderId>, OrderListId) {
+        let mut strategy = try_get_actor_unchecked::<TestStrategy>(&strategy_id.inner()).unwrap();
+        let orders = [(); 3].map(|()| {
+            strategy.order_factory().market(
+                InstrumentId::from("AUD/USD.SIM"),
+                OrderSide::Buy,
+                Quantity::from(1),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        });
+
+        let client_order_ids = orders
+            .iter()
+            .map(Order::client_order_id)
+            .collect::<Vec<_>>();
+        let [single, first, second] = orders;
+
+        strategy.submit_order(single, None, None, None).unwrap();
+        strategy
+            .submit_order_list(vec![first, second], None, None, None)
+            .unwrap();
+
+        let order_list_id = strategy
+            .core
+            .cache_ref()
+            .order(&client_order_ids[1])
+            .unwrap()
+            .order_list_id()
+            .unwrap();
+
+        (client_order_ids, order_list_id)
+    }
+
+    #[rstest]
+    #[case::same_second(1, false)]
+    #[case::later_second(2, false)]
+    #[case::cold_restart_same_second(1, true)]
+    #[case::cold_restart_later_second(2, true)]
+    fn test_controller_strategy_replacement_skips_cached_order_ids(
+        #[case] second: u64,
+        #[case] cold_restart: bool,
+    ) {
+        let mut cache = Rc::new(RefCell::new(Cache::default()));
+        let (mut trader, mut controller_id) = create_running_controller_with_cache(cache.clone());
+        let strategy_id = create_running_strategy(controller_id, "TestStrategy-001");
+        let other_id = create_running_strategy(controller_id, "TestStrategy-002");
+        let (original_ids, original_list_id) = submit_order_and_list(strategy_id);
+        let (other_ids, other_list_id) = submit_order_and_list(other_id);
+
+        let original_orders = original_ids
+            .iter()
+            .map(|id| cache.borrow().order_owned(id).unwrap())
+            .collect::<Vec<_>>();
+
+        if cold_restart {
+            trader.borrow_mut().stop().unwrap();
+            trader.borrow_mut().dispose_components().unwrap();
+
+            let mut restored = Cache::default();
+
+            for client_order_id in original_ids.iter().chain(&other_ids) {
+                let order = cache.borrow().order_owned(client_order_id).unwrap();
+                restored.add_order(order, None, None, false).unwrap();
+            }
+
+            for order_list in cache.borrow().order_lists(None, None, None, None) {
+                restored.add_order_list(order_list.clone()).unwrap();
+            }
+
+            cache = Rc::new(RefCell::new(restored));
+            (trader, controller_id) = create_running_controller_with_cache(cache.clone());
+        } else {
+            Controller::send(&stop_strategy_command(strategy_id)).unwrap();
+            Controller::send(&remove_strategy_command(strategy_id)).unwrap();
+        }
+
+        assert_eq!(
+            create_running_strategy(controller_id, "TestStrategy-001"),
+            strategy_id
+        );
+        try_get_actor_unchecked::<TestStrategy>(&strategy_id.inner())
+            .unwrap()
+            .core
+            .clock_mut()
+            .as_any_mut()
+            .downcast_mut::<VirtualClock>()
+            .unwrap()
+            .set_time(UnixNanos::from(second * 1_000_000_000));
+        let (replacement_ids, replacement_list_id) = submit_order_and_list(strategy_id);
+
+        let client_order_ids = |second: u64, tag: &str, sequences: [usize; 3]| {
+            sequences
+                .map(|n| ClientOrderId::from(format!("O-19700101-00000{second}-001-{tag}-{n}")))
+                .to_vec()
+        };
+
+        let order_list_id = |second: u64, tag: &str, n: usize| {
+            OrderListId::from(format!("OL-19700101-00000{second}-001-{tag}-{n}").as_str())
+        };
+
+        let cache = cache.borrow();
+
+        assert_eq!(original_ids, client_order_ids(1, "001", [1, 2, 3]));
+        assert_eq!(original_list_id, order_list_id(1, "001", 1));
+        assert_eq!(other_ids, client_order_ids(1, "002", [1, 2, 3]));
+        assert_eq!(other_list_id, order_list_id(1, "002", 1));
+        assert_eq!(replacement_ids, client_order_ids(second, "001", [4, 5, 6]));
+        assert_eq!(replacement_list_id, order_list_id(second, "001", 2));
+        assert_eq!(cache.orders_total_count(None, None, None, None, None), 9);
+
+        for original in &original_orders {
+            let cached = cache.order(&original.client_order_id()).unwrap();
+            assert_eq!(cached.events(), original.events());
+        }
+
+        assert_eq!(
+            cache
+                .order_list(&original_list_id)
+                .unwrap()
+                .client_order_ids,
+            original_ids[1..]
+        );
+        assert_eq!(
+            cache
+                .order_list(&replacement_list_id)
+                .unwrap()
+                .client_order_ids,
+            replacement_ids[1..]
+        );
+        drop(cache);
+
+        trader.borrow_mut().stop().unwrap();
+        trader.borrow_mut().dispose_components().unwrap();
+    }
+
+    #[cfg(feature = "python")]
+    #[rstest]
+    fn test_controller_importable_strategy_replacement_skips_cached_order_ids() {
+        Python::initialize();
+
+        let module_name = "test_system_controller_order_ids";
+        Python::attach(|py| {
+            install_controller_importables_module(py, module_name);
+            let module = py.import(module_name).unwrap();
+            module
+                .setattr("InstrumentId", py.get_type::<InstrumentId>())
+                .unwrap();
+            module
+                .setattr("OrderSide", py.get_type::<OrderSide>())
+                .unwrap();
+            module
+                .setattr("Quantity", py.get_type::<Quantity>())
+                .unwrap();
+            let code = CString::new(
+                r#"
+RESULTS["client_order_ids"] = []
+RESULTS["order_list_ids"] = []
+
+class OrderingStrategy(CommandStrategy):
+    def on_start(self):
+        orders = [
+            self.order_factory.market(
+                InstrumentId.from_str("AUD/USD.SIM"),
+                OrderSide.BUY,
+                Quantity.from_str("1"),
+            )
+            for _ in range(3)
+        ]
+        self.submit_order(orders[0])
+        self.submit_order_list(orders[1:])
+        cached = self.cache.order(orders[1].client_order_id)
+        RESULTS["client_order_ids"].append([str(o.client_order_id) for o in orders])
+        RESULTS["order_list_ids"].append(str(cached.order_list_id))
+"#,
+            )
+            .unwrap();
+            py.run(code.as_c_str(), Some(&module.dict()), None).unwrap();
+        });
+
+        let (trader, _) = create_running_controller();
+        let strategy_id = StrategyId::from("OrderingStrategy-001");
+
+        let strategy_config = ImportableStrategyConfig {
+            strategy_path: format!("{module_name}:OrderingStrategy"),
+            config_path: format!("{module_name}:CommandStrategyConfig"),
+            config: HashMap::from([(
+                "strategy_id".to_string(),
+                serde_json::Value::String(strategy_id.to_string()),
+            )]),
+        };
+
+        for _ in 0..2 {
+            Controller::send(
+                &CreateStrategy::new(
+                    strategy_config.clone(),
+                    true,
+                    UUID4::new(),
+                    UnixNanos::default(),
+                )
+                .into(),
+            )
+            .unwrap();
+            Controller::send(&stop_strategy_command(strategy_id)).unwrap();
+            Controller::send(&remove_strategy_command(strategy_id)).unwrap();
+        }
+
+        let (client_order_ids, order_list_ids) = Python::attach(|py| {
+            let results = py.import(module_name).unwrap().getattr("RESULTS").unwrap();
+
+            (
+                results
+                    .get_item("client_order_ids")
+                    .unwrap()
+                    .extract::<Vec<Vec<String>>>()
+                    .unwrap(),
+                results
+                    .get_item("order_list_ids")
+                    .unwrap()
+                    .extract::<Vec<String>>()
+                    .unwrap(),
+            )
+        });
+
+        assert_eq!(
+            client_order_ids,
+            [[1, 2, 3], [4, 5, 6]]
+                .map(|sequences| sequences.map(|n| format!("O-19700101-000001-001-001-{n}")))
+        );
+        assert_eq!(
+            order_list_ids,
+            [1, 2].map(|n| format!("OL-19700101-000001-001-001-{n}"))
+        );
+
+        trader.borrow_mut().stop().unwrap();
+        trader.borrow_mut().dispose_components().unwrap();
+    }
+
     #[rstest]
     fn test_controller_create_actor_rolls_back_on_start_failure() {
         let (trader, controller_id) = create_running_controller();
@@ -1391,7 +1687,10 @@ class FailingStrategy(CommandStrategy):
     }
 
     #[rstest]
-    fn test_controller_exit_market_allows_reentrant_controller_commands() {
+    fn test_controller_exit_market_allows_reentrant_controller_commands(
+        #[values(false, true)] queued: bool,
+        #[values(false, true)] shutdown: bool,
+    ) {
         let (trader, controller_id) = create_running_controller();
         let controller_actor_id = controller_id.inner();
 
@@ -1415,6 +1714,7 @@ class FailingStrategy(CommandStrategy):
                     ReentrantExitStrategy::new(
                         StrategyConfig {
                             strategy_id: Some(StrategyId::from("ReentrantStrategy-001")),
+                            manage_stop: shutdown,
                             order_id_tag: Some("001".to_string()),
                             ..Default::default()
                         },
@@ -1426,7 +1726,17 @@ class FailingStrategy(CommandStrategy):
         };
 
         Controller::send(&start_strategy_command(strategy_id)).unwrap();
-        Controller::send(&ControllerCommand::ExitMarket(strategy_id)).unwrap();
+        let queued_delivery = queued.then(QueuedCallbackScope::enter);
+
+        let sent = if shutdown {
+            Trader::begin_shutdown(&trader)
+        } else {
+            let _outer = trader.borrow();
+            Controller::send(&ControllerCommand::ExitMarket(strategy_id))
+        };
+
+        drop(queued_delivery);
+        sent.unwrap();
 
         let target_actor =
             try_get_actor_unchecked::<TestDataActor>(&target_actor_id.inner()).unwrap();
@@ -1438,9 +1748,62 @@ class FailingStrategy(CommandStrategy):
                 .is_exiting()
         );
 
+        if shutdown {
+            Trader::finish_shutdown(&trader, false).unwrap();
+            trader.borrow_mut().dispose_components().unwrap();
+            return;
+        }
+
         Controller::send(&stop_strategy_command(strategy_id)).unwrap();
         Controller::send(&remove_strategy_command(strategy_id)).unwrap();
         Controller::send(&remove_actor_command(target_actor_id)).unwrap();
+        trader.borrow_mut().stop().unwrap();
+        trader.borrow_mut().dispose_components().unwrap();
+    }
+
+    #[rstest]
+    #[case::queued(true, false, ComponentState::Running)]
+    #[case::queued_and_held(true, true, ComponentState::Ready)]
+    #[case::synchronous(false, false, ComponentState::Running)]
+    fn test_controller_endpoint_rejects_a_held_controller_under_queued_delivery(
+        #[case] queued: bool,
+        #[case] held: bool,
+        #[case] expected: ComponentState,
+    ) {
+        let (trader, controller_id) = create_running_controller();
+        let controller_actor_id = controller_id.inner();
+
+        let actor_id = {
+            let controller = try_get_actor_unchecked::<Controller>(&controller_actor_id).unwrap();
+            controller
+                .create_actor(
+                    TestDataActor::new(DataActorConfig {
+                        actor_id: Some(ActorId::from("TestActor-001")),
+                        ..Default::default()
+                    }),
+                    false,
+                )
+                .unwrap()
+        };
+
+        let command = start_actor_command(actor_id);
+        let entry = ActorEntry::<Controller>::find(&controller_actor_id).unwrap();
+
+        let queued_delivery = queued.then(QueuedCallbackScope::enter);
+
+        // Only a checked step can be held across the call without aliasing its reference
+        let sent = if held {
+            entry.step(|_| Controller::send(&command)).unwrap()
+        } else {
+            Controller::send(&command)
+        };
+
+        let state = component_state(&actor_id.inner());
+        drop(queued_delivery);
+
+        sent.unwrap();
+        assert_eq!(state.unwrap(), expected);
+
         trader.borrow_mut().stop().unwrap();
         trader.borrow_mut().dispose_components().unwrap();
     }

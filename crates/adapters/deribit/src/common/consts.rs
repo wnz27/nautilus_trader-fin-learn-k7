@@ -55,27 +55,27 @@ pub const JSONRPC_VERSION: &str = "2.0";
 /// # Error Code Categories
 ///
 /// **Retriable (temporary issues):**
-/// - `10028`: "too_many_requests" - Rate limit exceeded
+/// - `10028`: `"too_many_requests"` - Rate limit exceeded
 /// - `10040`: "retry" - Explicitly says request should be retried
-/// - `10041`: "settlement_in_progress" - Settlement calculation in progress (few seconds)
-/// - `10047`: "matching_engine_queue_full" - Matching engine queue full
-/// - `10066`: "too_many_concurrent_requests" - Too many concurrent public requests
-/// - `11051`: "system_maintenance" - System under maintenance
-/// - `11094`: "internal_server_error" - Unhandled server error
-/// - `13028`: "temporarily_unavailable" - Service not responding or too slow
-/// - `13888`: "timed_out" - Server timeout processing request
+/// - `10041`: `"settlement_in_progress"` - Settlement calculation in progress (few seconds)
+/// - `10047`: `"matching_engine_queue_full"` - Matching engine queue full
+/// - `10066`: `"too_many_concurrent_requests"` - Too many concurrent public requests
+/// - `11051`: `"system_maintenance"` - System under maintenance
+/// - `11094`: `"internal_server_error"` - Unhandled server error
+/// - `13028`: `"temporarily_unavailable"` - Service not responding or too slow
+/// - `13888`: `"timed_out"` - Server timeout processing request
 ///
 /// **Non-retriable (permanent errors):**
-/// - `10000`: "authorization_required" - Auth issue, invalid signature
-/// - `10004`: "order_not_found" - Order can't be found
-/// - `10009`: "not_enough_funds" - Insufficient funds
-/// - `10020`: "invalid_or_unsupported_instrument" - Invalid instrument name
-/// - `10029`: "not_owner_of_order" - Attempt to operate with not own order
-/// - `11029`: "invalid_arguments" - Invalid input detected
-/// - `11050`: "bad_request" - Request not parsed properly
-/// - `13004`: "invalid_credentials" - Invalid API credentials
+/// - `10000`: `"authorization_required"` - Auth issue, invalid signature
+/// - `10004`: `"order_not_found"` - Order can't be found
+/// - `10009`: `"not_enough_funds"` - Insufficient funds
+/// - `10020`: `"invalid_or_unsupported_instrument"` - Invalid instrument name
+/// - `10029`: `"not_owner_of_order"` - Attempt to operate with not own order
+/// - `11029`: `"invalid_arguments"` - Invalid input detected
+/// - `11050`: `"bad_request"` - Request not parsed properly
+/// - `13004`: `"invalid_credentials"` - Invalid API credentials
 /// - `13009`: "unauthorized" - Wrong/expired token or bad signature
-/// - `13020`: "not_found" - Instrument not found
+/// - `13020`: `"not_found"` - Instrument not found
 /// - `13021`: "forbidden" - Not enough permissions
 ///
 /// # References
@@ -158,6 +158,16 @@ pub static DERIBIT_HTTP_ACCOUNT_QUOTA: LazyLock<Quota> = LazyLock::new(|| {
     Quota::per_second(NonZeroU32::new(5).expect("non-zero")).expect("valid constant")
 });
 
+/// Shared HTTP quota for ticker and order-book queries.
+///
+/// The [Deribit production quota](https://docs.deribit.com/articles/rate-limits)
+/// allows one request per second with a burst of five, in addition to the global quota.
+pub static DERIBIT_HTTP_TICKER_BOOK_QUOTA: LazyLock<Quota> = LazyLock::new(|| {
+    Quota::per_second(NonZeroU32::MIN)
+        .expect("valid constant")
+        .allow_burst(NonZeroU32::new(5).expect("non-zero"))
+});
+
 /// Method-specific rate limit for `private/get_transaction_log`.
 pub static DERIBIT_HTTP_TRANSACTION_LOG_QUOTA: LazyLock<Quota> =
     LazyLock::new(|| Quota::per_second(NonZeroU32::MIN).expect("valid constant"));
@@ -170,6 +180,9 @@ pub const DERIBIT_ORDER_RATE_KEY: &str = "deribit:orders";
 
 /// Rate limit key for account information endpoints.
 pub const DERIBIT_ACCOUNT_RATE_KEY: &str = "deribit:account";
+
+/// Shared rate limit key for ticker and order-book queries.
+pub const DERIBIT_TICKER_BOOK_RATE_KEY: &str = "deribit:ticker_book";
 
 /// Deribit WebSocket subscription rate limit.
 ///

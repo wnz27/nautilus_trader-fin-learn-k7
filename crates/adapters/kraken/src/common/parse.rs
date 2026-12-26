@@ -24,7 +24,7 @@ use nautilus_model::{
     data::{Bar, BarType, TradeTick},
     enums::{
         AggressorSide, AssetClass, AvgPxReconciliation, BarAggregation, LiquiditySide, OrderSide,
-        OrderStatus, OrderType, PositionSide, TimeInForce, TriggerType,
+        OrderStatus, OrderType, PositionSide, PriceType, TimeInForce, TriggerType,
     },
     identifiers::{AccountId, ClientOrderId, InstrumentId, Symbol, TradeId, VenueOrderId},
     instruments::{
@@ -60,6 +60,7 @@ pub fn parse_decimal(value: &str) -> anyhow::Result<Decimal> {
     if value.is_empty() || value == "0" {
         return Ok(dec!(0));
     }
+
     value
         .parse::<Decimal>()
         .map_err(|e| anyhow::anyhow!("Failed to parse decimal '{value}': {e}"))
@@ -148,6 +149,7 @@ pub fn normalize_spot_symbol(symbol: &str) -> String {
     let Some((base, quote)) = symbol.split_once('/') else {
         return symbol.to_string();
     };
+
     let base = normalize_currency_code(base);
     let quote = normalize_currency_code(quote);
     format!("{base}/{quote}")
@@ -161,7 +163,7 @@ pub fn parse_decimal_opt(value: Option<&str>) -> anyhow::Result<Option<Decimal>>
     }
 }
 
-/// Parse Kraken spot trigger to Nautilus TriggerType.
+/// Parse Kraken spot trigger to Nautilus `TriggerType`.
 pub(crate) fn parse_trigger_type(
     order_type: OrderType,
     trigger: Option<KrakenSpotTrigger>,
@@ -185,7 +187,7 @@ pub(crate) fn parse_trigger_type(
     }
 }
 
-/// Parse Kraken futures trigger signal to Nautilus TriggerType.
+/// Parse Kraken futures trigger signal to Nautilus `TriggerType`.
 fn parse_futures_trigger_type(
     order_type: OrderType,
     trigger_signal: Option<KrakenTriggerSignal>,
@@ -491,7 +493,6 @@ fn parse_quantity(value: &str, field: &str) -> anyhow::Result<Quantity> {
 /// on an inverse contract, resolves normally.
 pub fn fee_currency(reported: &str, instrument: &InstrumentAny) -> Currency {
     let code = normalize_currency_code(reported);
-
     for candidate in [
         Some(instrument.quote_currency()),
         instrument.base_currency(),
@@ -518,7 +519,7 @@ pub fn get_currency(code: &str) -> Currency {
 
 /// Parses a Kraken trade array into a Nautilus trade tick.
 ///
-/// The Kraken API returns trades as arrays: [price, volume, time, side, type, misc, trade_id]
+/// The Kraken API returns trades as arrays: [price, volume, time, side, type, misc, `trade_id`]
 ///
 /// # Errors
 ///
@@ -553,6 +554,7 @@ pub fn parse_trade_tick_from_array(
         .get(3)
         .and_then(|v| v.as_str())
         .context("Missing or invalid side")?;
+
     let aggressor = match side_str {
         "b" => AggressorSide::Buy,
         "s" => AggressorSide::Sell,
@@ -690,7 +692,6 @@ pub fn parse_millis_timestamp(value: f64, field: &str) -> anyhow::Result<UnixNan
 /// sees the `AssetPairs` response, so the alias has to travel with the instrument.
 fn pair_info(pair_name: &str, definition: &AssetPairInfo, price_precision: u8) -> Params {
     let mut map = IndexMap::new();
-
     if definition.altname.as_str() != pair_name {
         map.insert(
             KRAKEN_ALTNAME_KEY.to_string(),
@@ -749,7 +750,7 @@ pub(crate) fn parse_venue_order_id(
         .with_context(|| format!("Invalid order_id '{order_id}' in Kraken {payload}"))
 }
 
-/// Parses a Kraken spot order into a Nautilus OrderStatusReport.
+/// Parses a Kraken spot order into a Nautilus `OrderStatusReport`.
 ///
 /// # Errors
 ///
@@ -804,6 +805,7 @@ pub fn parse_order_status_report(
     let price_precision = instrument.price_precision();
     let row_price =
         |value: &str, field: &str| parse_spot_order_price(order_id, value, price_precision, field);
+
     let price = match order.descr.ordertype {
         KrakenOrderType::Limit | KrakenOrderType::Iceberg => {
             row_price(&order.descr.price, "descr.price")?
@@ -916,7 +918,7 @@ pub fn parse_order_status_report(
 
 /// Parses a price field of a spot order row, an empty or zero value stating no price.
 ///
-/// AddOrder also takes a price relative to the market, as an expression with a `+`, `-` or `#`
+/// `AddOrder` also takes a price relative to the market, as an expression with a `+`, `-` or `#`
 /// prefix or a `%` suffix. Such a value is not a price, so it reads as none, with a warning,
 /// rather than failing the read.
 fn parse_spot_order_price(
@@ -959,17 +961,18 @@ fn compute_avg_px(order: &SpotOrder) -> Option<Decimal> {
             {
                 log::warn!("Cannot compute avg_px: cost={cost:?}, vol_exec={vol_exec:?}");
             }
+
             None
         }
     }
 }
 
-/// Parses a Kraken spot trade into a Nautilus FillReport.
+/// Parses a Kraken spot trade into a Nautilus `FillReport`.
 ///
 /// # Errors
 ///
 /// Returns an error if:
-/// - Order ID, quantities, or prices cannot be parsed.
+/// - Order ID, trade ID, quantities, or prices cannot be parsed.
 pub fn parse_fill_report(
     trade_id: &str,
     trade: &SpotTrade,
@@ -979,7 +982,8 @@ pub fn parse_fill_report(
 ) -> anyhow::Result<FillReport> {
     let instrument_id = instrument.id();
     let venue_order_id = parse_venue_order_id(&trade.ordertxid, "spot trade")?;
-    let trade_id_obj = TradeId::new(trade_id);
+    let trade_id_obj = TradeId::new_checked(trade_id)
+        .with_context(|| format!("Invalid trade_id '{trade_id}' in Kraken spot trade"))?;
 
     let order_side = trade.trade_type.into();
 
@@ -990,6 +994,7 @@ pub fn parse_fill_report(
         parse_price_with_precision(&trade.price, instrument.price_precision(), "trade.price")?;
 
     let fee_decimal = parse_decimal(&trade.fee)?;
+
     let quote_currency = match instrument {
         InstrumentAny::CurrencyPair(pair) => pair.quote_currency,
         InstrumentAny::CryptoPerpetual(perp) => perp.quote_currency,
@@ -1023,6 +1028,7 @@ pub fn parse_fill_report(
         ts_init,
         client_order_id: None,
         venue_position_id: None,
+        is_settlement: false,
     })
 }
 
@@ -1041,11 +1047,12 @@ pub(crate) fn parse_futures_order_type_time_in_force(
         | KrakenFuturesOrderType::StopLower
         | KrakenFuturesOrderType::TakeProfit
         | KrakenFuturesOrderType::StopLoss
+        | KrakenFuturesOrderType::TrailingStop
         | KrakenFuturesOrderType::Unknown => (TimeInForce::Gtc, false),
     }
 }
 
-/// Parses a Kraken futures open order into a Nautilus OrderStatusReport.
+/// Parses a Kraken futures open order into a Nautilus `OrderStatusReport`.
 ///
 /// # Errors
 ///
@@ -1067,6 +1074,7 @@ pub fn parse_futures_order_status_report(
     } else {
         order_type
     };
+
     let order_status = order.status.into();
     let (time_in_force, post_only) = parse_futures_order_type_time_in_force(order.order_type);
 
@@ -1131,7 +1139,7 @@ pub fn parse_futures_order_status_report(
     })
 }
 
-/// Parses a Kraken futures order event (historical order) into a Nautilus OrderStatusReport.
+/// Parses a Kraken futures order event (historical order) into a Nautilus `OrderStatusReport`.
 ///
 /// # Errors
 ///
@@ -1212,17 +1220,17 @@ pub fn parse_futures_order_event_status_report(
     })
 }
 
-/// The client order ID a futures response echoes, if it carries a valid one. An empty or invalid
-/// echo, which another tool on the account may have sent, names no order rather than failing the
-/// read.
-fn echoed_client_order_id(echoed: Option<&str>) -> Option<ClientOrderId> {
+/// The client order ID a Kraken response or stream frame echoes, if it carries a valid one. An
+/// empty or invalid echo, which another tool on the account may have sent, names no order rather
+/// than failing the read.
+pub(crate) fn echoed_client_order_id(echoed: Option<&str>) -> Option<ClientOrderId> {
     echoed
         .filter(|id| !id.is_empty())
         .and_then(|id| ClientOrderId::new_checked(id).ok())
 }
 
 /// Parses a Kraken futures `/orders/status` entry into a Nautilus
-/// OrderStatusReport.
+/// `OrderStatusReport`.
 ///
 /// The endpoint reports orders which are open or were filled/cancelled in the
 /// last 5 seconds, so the entry's cumulative `filled` is authoritative for
@@ -1365,11 +1373,11 @@ fn parse_futures_order_event_status(
     }
 }
 
-/// Parses a Kraken futures fill into a Nautilus FillReport.
+/// Parses a Kraken futures fill into a Nautilus `FillReport`.
 ///
 /// # Errors
 ///
-/// Returns an error if order ID, quantities, or prices cannot be parsed.
+/// Returns an error if order ID, fill ID, quantities, or prices cannot be parsed.
 pub fn parse_futures_fill_report(
     fill: &FuturesFill,
     instrument: &InstrumentAny,
@@ -1378,7 +1386,8 @@ pub fn parse_futures_fill_report(
 ) -> anyhow::Result<FillReport> {
     let instrument_id = instrument.id();
     let venue_order_id = parse_venue_order_id(&fill.order_id, "futures fill")?;
-    let trade_id = TradeId::new(&fill.fill_id);
+    let trade_id = TradeId::new_checked(&fill.fill_id)
+        .with_context(|| format!("Invalid fill_id '{}' in Kraken futures fill", fill.fill_id))?;
 
     let order_side = fill.side.into();
 
@@ -1398,6 +1407,7 @@ pub fn parse_futures_fill_report(
         .map_or(quote_currency, |reported| {
             fee_currency(reported, instrument)
         });
+
     let commission =
         Money::from_decimal(fill.fee_paid.unwrap_or(Decimal::ZERO), commission_currency)?;
 
@@ -1421,10 +1431,11 @@ pub fn parse_futures_fill_report(
         ts_init,
         client_order_id: echoed_client_order_id(fill.client_order_id()),
         venue_position_id: None,
+        is_settlement: false,
     })
 }
 
-/// Parses a Kraken futures position into a Nautilus PositionStatusReport.
+/// Parses a Kraken futures position into a Nautilus `PositionStatusReport`.
 ///
 /// # Errors
 ///
@@ -1468,7 +1479,16 @@ pub fn parse_futures_position_status_report(
     })
 }
 
-/// Converts a Nautilus BarType to Kraken Spot API interval (in minutes).
+pub(crate) fn ensure_supported_bar_price_type(bar_type: BarType) -> anyhow::Result<()> {
+    let price_type = bar_type.spec().price_type;
+    anyhow::ensure!(
+        !matches!(price_type, PriceType::Mark | PriceType::Index),
+        "Kraken trade candles do not support {price_type} bars"
+    );
+    Ok(())
+}
+
+/// Converts a Nautilus `BarType` to Kraken Spot API interval (in minutes).
 ///
 /// # Errors
 ///
@@ -1476,7 +1496,10 @@ pub fn parse_futures_position_status_report(
 /// - Bar aggregation type is not supported (only Minute, Hour, Day are valid).
 /// - Bar step is not supported for the aggregation type.
 pub fn bar_type_to_spot_interval(bar_type: BarType) -> anyhow::Result<u32> {
+    ensure_supported_bar_price_type(bar_type)?;
+
     let step = bar_type.spec().step.get() as u32;
+
     let base_interval = match bar_type.spec().aggregation {
         BarAggregation::Minute => 1,
         BarAggregation::Hour => 60,
@@ -1485,10 +1508,11 @@ pub fn bar_type_to_spot_interval(bar_type: BarType) -> anyhow::Result<u32> {
             anyhow::bail!("Unsupported bar aggregation for Kraken Spot: {other:?}");
         }
     };
+
     Ok(base_interval * step)
 }
 
-/// Converts a Nautilus BarType to Kraken Futures API resolution string.
+/// Converts a Nautilus `BarType` to Kraken Futures API resolution string.
 ///
 /// Supported resolutions: 1m, 5m, 15m, 1h, 4h, 12h, 1d, 1w
 ///
@@ -1498,6 +1522,8 @@ pub fn bar_type_to_spot_interval(bar_type: BarType) -> anyhow::Result<u32> {
 /// - Bar aggregation type is not supported.
 /// - Bar step is not supported for the aggregation type.
 pub fn bar_type_to_futures_resolution(bar_type: BarType) -> anyhow::Result<&'static str> {
+    ensure_supported_bar_price_type(bar_type)?;
+
     let step = bar_type.spec().step.get() as u32;
     match bar_type.spec().aggregation {
         BarAggregation::Minute => match step {
@@ -1544,7 +1570,6 @@ pub fn bar_type_to_futures_resolution(bar_type: BarType) -> anyhow::Result<&'sta
 /// preserving the counter portion for maximum entropy.
 pub fn truncate_cl_ord_id(client_order_id: &ClientOrderId) -> String {
     let id = client_order_id.as_str();
-
     if id.len() <= 18 {
         return id.to_string();
     }
@@ -1634,7 +1659,6 @@ mod tests {
         let (pair_name, definition) = pairs.iter().next().unwrap();
 
         let instrument = parse_spot_instrument(pair_name, definition, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::CurrencyPair(pair) => {
                 assert_eq!(pair.id.venue.as_str(), "KRAKEN");
@@ -1659,7 +1683,6 @@ mod tests {
         let fut_instrument = &response.instruments[0];
 
         let instrument = parse_futures_instrument(fut_instrument, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::CryptoPerpetual(perp) => {
                 assert_eq!(perp.id.venue.as_str(), "KRAKEN");
@@ -1688,7 +1711,6 @@ mod tests {
         let fut_instrument = &response.instruments[1];
 
         let instrument = parse_futures_instrument(fut_instrument, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::CryptoPerpetual(perp) => {
                 assert_eq!(perp.id.venue.as_str(), "KRAKEN");
@@ -1718,7 +1740,6 @@ mod tests {
         fut_instrument.tick_size = tick_size;
 
         let instrument = parse_futures_instrument(&fut_instrument, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::CryptoPerpetual(perp) => {
                 assert_eq!(perp.price_precision(), FIXED_PRECISION);
@@ -1739,7 +1760,6 @@ mod tests {
         let fut_instrument = &response.instruments[2];
 
         let instrument = parse_futures_instrument(fut_instrument, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::CryptoPerpetual(perp) => {
                 assert_eq!(perp.id.symbol.as_str(), "PF_PEPEUSD");
@@ -1818,7 +1838,6 @@ mod tests {
         let fut_instrument = &response.instruments[3];
 
         let instrument = parse_futures_instrument(fut_instrument, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::CryptoPerpetual(perp) => {
                 assert_eq!(perp.id.symbol.as_str(), "PF_AAPLxUSD");
@@ -1905,6 +1924,7 @@ mod tests {
 
         // Parse first OHLC array into OhlcData
         let ohlc_array = ohlcs[0].as_array().unwrap();
+
         let ohlc = OhlcData {
             time: ohlc_array[0].as_i64().unwrap(),
             open: ohlc_array[1].as_str().unwrap().to_string(),
@@ -1970,6 +1990,7 @@ mod tests {
         #[case] expected: u32,
     ) {
         let instrument_id = InstrumentId::new(Symbol::new("BTC/USD"), *KRAKEN_VENUE);
+
         let bar_type = BarType::new(
             instrument_id,
             BarSpecification::new(step, aggregation, PriceType::Last),
@@ -1983,6 +2004,7 @@ mod tests {
     #[rstest]
     fn test_bar_type_to_spot_interval_unsupported() {
         let instrument_id = InstrumentId::new(Symbol::new("BTC/USD"), *KRAKEN_VENUE);
+
         let bar_type = BarType::new(
             instrument_id,
             BarSpecification::new(1, BarAggregation::Second, PriceType::Last),
@@ -1992,6 +2014,27 @@ mod tests {
         let result = bar_type_to_spot_interval(bar_type);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("Unsupported"));
+    }
+
+    #[rstest]
+    #[case("MARK")]
+    #[case("INDEX")]
+    fn test_bar_interval_rejects_reference_candles(#[case] price_type: &str) {
+        let spot = BarType::from(format!("BTC/USD.KRAKEN-1-MINUTE-{price_type}-EXTERNAL").as_str());
+        let futures =
+            BarType::from(format!("PI_XBTUSD.KRAKEN-1-MINUTE-{price_type}-EXTERNAL").as_str());
+        let reason = format!("Kraken trade candles do not support {price_type} bars");
+
+        assert_eq!(
+            bar_type_to_spot_interval(spot).unwrap_err().to_string(),
+            reason
+        );
+        assert_eq!(
+            bar_type_to_futures_resolution(futures)
+                .unwrap_err()
+                .to_string(),
+            reason
+        );
     }
 
     #[rstest]
@@ -2009,6 +2052,7 @@ mod tests {
         #[case] expected: &str,
     ) {
         let instrument_id = InstrumentId::new(Symbol::new("PI_XBTUSD"), *KRAKEN_VENUE);
+
         let bar_type = BarType::new(
             instrument_id,
             BarSpecification::new(step, aggregation, PriceType::Last),
@@ -2029,6 +2073,7 @@ mod tests {
         #[case] aggregation: BarAggregation,
     ) {
         let instrument_id = InstrumentId::new(Symbol::new("PI_XBTUSD"), *KRAKEN_VENUE);
+
         let bar_type = BarType::new(
             instrument_id,
             BarSpecification::new(step, aggregation, PriceType::Last),
@@ -2298,6 +2343,42 @@ mod tests {
         assert_eq!(report.trigger_price, None);
     }
 
+    /// A row reports the status Kraken states with its filled quantity, so an open row with a fill
+    /// reports accepted. The input is synthetic: a captured open limit row of 5 with its status and
+    /// filled quantity replaced.
+    #[rstest]
+    #[case::open_unfilled("open", "0.00000000", OrderStatus::Accepted)]
+    #[case::open_partially_filled("open", "2.00000000", OrderStatus::Accepted)]
+    #[case::pending("pending", "0.00000000", OrderStatus::Initialized)]
+    #[case::closed("closed", "5.00000000", OrderStatus::Filled)]
+    #[case::canceled_partially_filled("canceled", "2.00000000", OrderStatus::Canceled)]
+    #[case::expired_partially_filled("expired", "2.00000000", OrderStatus::Expired)]
+    fn test_parse_order_status_report_keeps_the_status_kraken_states(
+        #[case] status: &str,
+        #[case] vol_exec: &str,
+        #[case] expected: OrderStatus,
+    ) {
+        let order_id = "OCAP08-LIMIT-000008";
+        let mut json: serde_json::Value =
+            serde_json::from_str(&load_test_json("http_open_orders_conditional.json")).unwrap();
+        json["result"]["open"][order_id]["status"] = status.into();
+        json["result"]["open"][order_id]["vol_exec"] = vol_exec.into();
+        let response: KrakenResponse<SpotOpenOrdersResult> = serde_json::from_value(json).unwrap();
+        let order = &response.result.unwrap().open[order_id];
+
+        let report = parse_order_status_report(
+            order_id,
+            order,
+            &usdc_eur_instrument(),
+            AccountId::new("KRAKEN-001"),
+            TS,
+        )
+        .unwrap();
+
+        assert_eq!(report.order_status, expected);
+        assert_eq!(report.filled_qty, Quantity::from(vol_exec));
+    }
+
     /// An untriggered trailing-stop-limit carries no price whatever its `descr.price2` holds, so an
     /// unsigned offset, the form Nautilus submits, never reads as its limit. The input is
     /// synthetic: a captured untriggered row with its offset written unsigned.
@@ -2322,7 +2403,7 @@ mod tests {
         assert_eq!(report.trigger_price, Some(Price::from("1.3402")));
     }
 
-    /// A buy take-profit-limit with its trigger above its limit cannot be a LimitIfTouched, so
+    /// A buy take-profit-limit with its trigger above its limit cannot be a `LimitIfTouched`, so
     /// the row fails naming both prices instead of reaching reconciliation, where the manager
     /// would drop it without naming the order. Both inputs are captured rows, one triggered and
     /// one canceled untriggered.
@@ -2356,7 +2437,7 @@ mod tests {
     }
 
     /// The sell mirror: a take-profit-limit with its trigger below its limit likewise violates
-    /// the LimitIfTouched relation. The input is synthetic: a captured triggered row with its
+    /// the `LimitIfTouched` relation. The input is synthetic: a captured triggered row with its
     /// side flipped and its trigger and limit exchanged.
     #[rstest]
     fn test_parse_order_status_report_rejects_a_take_profit_limit_sell_with_trigger_below_limit() {
@@ -2385,7 +2466,7 @@ mod tests {
         );
     }
 
-    /// A sell take-profit-limit with its trigger at its limit satisfies the LimitIfTouched
+    /// A sell take-profit-limit with its trigger at its limit satisfies the `LimitIfTouched`
     /// relation, so the row parses. The input is synthetic: a captured triggered row with its
     /// side flipped and both prices at the captured limit.
     #[rstest]
@@ -2414,9 +2495,10 @@ mod tests {
         assert_eq!(report.trigger_price, Some(Price::from("0.4464")));
     }
 
-    /// The rows of a spot OpenOrders, ClosedOrders or QueryOrders response in `test_data`.
+    /// The rows of a spot `OpenOrders`, `ClosedOrders` or `QueryOrders` response in `test_data`.
     fn spot_order_rows(filename: &str) -> IndexMap<String, SpotOrder> {
         let json = load_test_json(filename);
+
         if filename.starts_with("http_open_orders") {
             let response: KrakenResponse<SpotOpenOrdersResult> =
                 serde_json::from_str(&json).unwrap();
@@ -2691,6 +2773,79 @@ mod tests {
         );
     }
 
+    /// Kraken names each trade in `TradesHistory` by its key, so a key that is not a valid trade id
+    /// fails that trade with the key named instead of ending the process.
+    #[rstest]
+    #[case::empty("")]
+    #[case::blank("   ")]
+    #[case::non_ascii("fill-\u{e9}")]
+    #[case::interior_nul("fill\u{0}id")]
+    #[case::too_long("0123456789012345678901234567890123456")]
+    fn test_parse_fill_report_fails_on_an_invalid_trade_id(#[case] trade_id: &str) {
+        let json = load_test_json("http_trades_history.json");
+        let wrapper: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let trades: IndexMap<String, SpotTrade> =
+            serde_json::from_value(wrapper["result"]["trades"].clone()).unwrap();
+        let (_, trade) = trades.first().unwrap();
+
+        let error = parse_fill_report(
+            trade_id,
+            trade,
+            &usdc_eur_instrument(),
+            AccountId::new("KRAKEN-001"),
+            TS,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid trade_id '{trade_id}' in Kraken spot trade")
+        );
+    }
+
+    /// Kraken generates fill ids, so one that is not a valid trade id fails that fill with the
+    /// field named instead of ending the process.
+    #[rstest]
+    #[case::empty("")]
+    #[case::blank("   ")]
+    #[case::non_ascii("fill-\u{e9}")]
+    #[case::interior_nul("fill\u{0}id")]
+    #[case::too_long("0123456789012345678901234567890123456")]
+    fn test_parse_futures_fill_report_fails_on_an_invalid_fill_id(#[case] fill_id: &str) {
+        let json = load_test_json("http_futures_fills.json");
+        let mut response: FuturesFillsResponse = serde_json::from_str(&json).unwrap();
+        let mut fill = response.fills.swap_remove(0);
+        fill.fill_id = fill_id.to_string();
+
+        let error =
+            parse_futures_fill_report(&fill, &create_mock_perp(), AccountId::new("KRAKEN-001"), TS)
+                .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("Invalid fill_id '{fill_id}' in Kraken futures fill")
+        );
+    }
+
+    /// A frame naming an instrument by an empty or blank symbol finds no instrument instead of
+    /// failing the symbol.
+    #[rstest]
+    #[case::empty("", false)]
+    #[case::blank("   ", false)]
+    #[case::listed("PI_XBTUSD", true)]
+    fn test_lookup_instrument_in_snapshot_finds_no_instrument_for_an_invalid_symbol(
+        #[case] raw_symbol: &str,
+        #[case] found: bool,
+    ) {
+        let instrument = create_mock_perp();
+        let instruments = ahash::AHashMap::from([(instrument.id(), instrument)]);
+
+        assert_eq!(
+            crate::common::lookup_instrument_in_snapshot(&instruments, raw_symbol).is_some(),
+            found
+        );
+    }
+
     #[rstest]
     fn test_parse_futures_order_status_report_market_if_touched() {
         let order = FuturesOpenOrder {
@@ -2710,6 +2865,7 @@ mod tests {
             cli_ord_id: Some("my-tp-1".to_string()),
             cli_ord_id_snake_case: None,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2792,6 +2948,7 @@ mod tests {
             cli_ord_id: Some("my-tpl-1".to_string()),
             cli_ord_id_snake_case: None,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2823,6 +2980,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             post_only: false,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2859,6 +3017,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             post_only: false,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2897,6 +3056,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             post_only: false,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2931,6 +3091,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             post_only: false,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2964,6 +3125,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             post_only: false,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -2997,6 +3159,7 @@ mod tests {
             time_in_force: TimeInForce::Gtc,
             post_only: false,
         };
+
         let instrument = create_mock_perp();
         let account_id = AccountId::new("KRAKEN-001");
 
@@ -3219,7 +3382,6 @@ mod tests {
         let (pair_name, definition) = pairs.iter().next().unwrap();
 
         let instrument = parse_tokenized_instrument(pair_name, definition, TS, TS).unwrap();
-
         match instrument {
             InstrumentAny::TokenizedAsset(ta) => {
                 assert_eq!(ta.id.symbol.as_str(), "AAPLx/USD");

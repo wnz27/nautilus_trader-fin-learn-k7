@@ -80,12 +80,12 @@ use crate::{
 ///
 /// Exposes the backtest engine to Python as `BacktestEngine`.
 /// Uses `unsendable` because the inner engine holds `Rc<RefCell<...>>`.
+#[pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.backtest")]
 #[pyo3::pyclass(
     module = "nautilus_trader.backtest",
     name = "BacktestEngine",
     unsendable
 )]
-#[pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.backtest")]
 #[derive(Debug)]
 pub struct PyBacktestEngine(BacktestEngine);
 
@@ -878,33 +878,13 @@ impl PyBacktestEngine {
         engine: &mut BacktestEngine,
         strategy: &Py<PyAny>,
     ) -> PyResult<()> {
-        let strategy_id = engine
+        engine
             .kernel_mut()
             .trader
             .borrow_mut()
             .add_python_strategy_instance(strategy)
-            .map_err(to_pyruntime_err)?;
-
-        let oms_type = Python::attach(|py| -> PyResult<Option<OmsType>> {
-            Ok(strategy
-                .bind(py)
-                .getattr("config")
-                .ok()
-                .filter(|config| !config.is_none())
-                .and_then(|cfg| cfg.getattr("oms_type").ok())
-                .filter(|value| !value.is_none())
-                .and_then(|value| value.extract::<OmsType>().ok()))
-        })?;
-
-        if let Some(oms_type) = oms_type {
-            engine
-                .kernel()
-                .exec_engine
-                .borrow_mut()
-                .register_oms_type(strategy_id, oms_type);
-        }
-
-        Ok(())
+            .map(|_| ())
+            .map_err(to_pyruntime_err)
     }
 
     /// Configures and registers a constructed Python actor instance.
@@ -981,7 +961,7 @@ impl PyBacktestEngine {
             }
 
             py_data_actor_ref.set_python_instance(bound)?;
-            let actor_id = py_data_actor_ref.actor_id();
+            let actor_id = py_data_actor_ref.actor_id()?;
 
             Ok(actor_id)
         })
@@ -1010,19 +990,19 @@ impl PyBacktestEngine {
 
         if let Some(id_value) = id_attr {
             let actor_id = Self::exec_algorithm_actor_id(&id_value)?;
-            actor.set_actor_id(actor_id);
+            actor.set_actor_id(actor_id)?;
         }
 
         if let Ok(log_events) = config.getattr("log_events")
             && let Ok(log_events_val) = log_events.extract::<bool>()
         {
-            actor.set_log_events(log_events_val);
+            actor.set_log_events(log_events_val)?;
         }
 
         if let Ok(log_commands) = config.getattr("log_commands")
             && let Ok(log_commands_val) = log_commands.extract::<bool>()
         {
-            actor.set_log_commands(log_commands_val);
+            actor.set_log_commands(log_commands_val)?;
         }
 
         Ok(())
@@ -1077,7 +1057,7 @@ impl PyBacktestEngine {
             .kernel_mut()
             .trader
             .borrow_mut()
-            .add_py_execution_algorithm_instance(py_exec_algorithm, exec_algorithm)
+            .add_py_execution_algorithm_instance(py_exec_algorithm)
             .map_err(to_pyruntime_err)?;
 
         log::info!("Registered Python exec algorithm {exec_algorithm_id}");
@@ -1217,10 +1197,13 @@ pub(super) fn register_orderbook_imbalance(
 
 #[cfg(all(test, feature = "examples"))]
 mod tests {
-    use nautilus_common::python::actor::PyDataActor;
+    use nautilus_common::{
+        actor::{DataActor, registry::try_get_actor_unchecked},
+        python::actor::{PyDataActor, PyDataActorInner},
+    };
     use nautilus_model::identifiers::{ActorId, ExecAlgorithmId};
     use pyo3::{
-        IntoPyObjectExt, PyRef, PyRefMut, Python,
+        IntoPyObjectExt, PyRefMut, Python,
         types::{PyAnyMethods, PyDict, PyDictMethods},
     };
     use rstest::rstest;
@@ -1388,23 +1371,22 @@ mod tests {
             let instance = py.get_type::<PyDataActor>().call0().unwrap();
             {
                 let mut actor = instance.extract::<PyRefMut<'_, PyDataActor>>().unwrap();
-                actor.set_config(Some(config.unbind()));
-                actor.set_log_events(true);
-                actor.set_log_commands(false);
+                actor.set_config(Some(config.unbind())).unwrap();
+                actor.set_log_events(true).unwrap();
+                actor.set_log_commands(false).unwrap();
             }
 
             let result = engine.py_add_exec_algorithm(&instance);
             if let Some(expected_id) = expected_id {
                 result.unwrap();
-                let actor = instance.extract::<PyRef<'_, PyDataActor>>().unwrap();
+                let actor =
+                    try_get_actor_unchecked::<PyDataActorInner>(&expected_id.into()).unwrap();
+                let config = DataActor::config(&*actor);
                 assert_eq!(
                     engine.0.kernel().trader.borrow().exec_algorithm_ids(),
                     vec![ExecAlgorithmId::from(expected_id)]
                 );
-                assert_eq!(
-                    (actor.config.log_events, actor.config.log_commands),
-                    (false, true)
-                );
+                assert_eq!((config.log_events, config.log_commands), (false, true));
             } else {
                 assert_eq!(
                     result.unwrap_err().to_string(),

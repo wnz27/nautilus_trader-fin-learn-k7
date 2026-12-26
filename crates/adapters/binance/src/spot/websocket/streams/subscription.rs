@@ -19,7 +19,7 @@
 //!
 //! - `<symbol>@trade` - Trade stream
 //! - `<symbol>@bestBidAsk` - Best bid/ask stream (with auto-culling)
-//! - `<symbol>@depth` - SBE diff depth stream (25ms)
+//! - `<symbol>@depth` - SBE diff depth stream (10ms)
 //! - `<symbol>@depth20` - SBE partial book depth, top 20 levels (50ms)
 //!
 //! ## Connection URL Patterns
@@ -34,7 +34,7 @@ pub const MAX_STREAMS_PER_CONNECTION: usize = 1024;
 pub const MAX_CONNECTIONS: usize = 20;
 
 /// Stream type for subscription management.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StreamType {
     /// Trade stream (`<symbol>@trade`).
     Trade,

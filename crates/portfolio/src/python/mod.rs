@@ -121,14 +121,14 @@ impl PortfolioConfig {
 }
 
 /// Wrapper providing shared access to [`Portfolio`] from Python.
+#[pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.portfolio")]
 #[pyo3::pyclass(
     module = "nautilus_trader.portfolio",
     name = "Portfolio",
     unsendable,
     from_py_object
 )]
-#[pyo3_stub_gen::derive::gen_stub_pyclass(module = "nautilus_trader.portfolio")]
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct PyPortfolio(Rc<RefCell<Portfolio>>);
 
 impl PyPortfolio {
@@ -145,8 +145,8 @@ impl PyPortfolio {
     }
 }
 
-#[pyo3::pymethods]
 #[pyo3_stub_gen::derive::gen_stub_pymethods]
+#[pyo3::pymethods]
 impl PyPortfolio {
     #[pyo3(name = "is_initialized")]
     fn py_is_initialized(&self) -> bool {

@@ -24,6 +24,7 @@
     clippy::manual_let_else,
     clippy::option_if_let_else,
     clippy::or_fun_call,
+    clippy::redundant_closure_for_method_calls,
     clippy::redundant_else,
     clippy::similar_names,
     clippy::single_match_else,
@@ -277,7 +278,7 @@ impl ExecutionHarness {
         quantity: Option<Quantity>,
     ) {
         let command_id = UUID4::new();
-        self.mark_pending_update(order, command_id);
+        self.mark_pending_update(order, command_id, quantity);
         let venue_order_id = self
             .cache
             .borrow()
@@ -437,11 +438,11 @@ impl ExecutionHarness {
         mass_status
     }
 
-    fn mark_pending_update(&self, order: &OrderAny, command_id: UUID4) {
+    fn mark_pending_update(&self, order: &OrderAny, command_id: UUID4, quantity: Option<Quantity>) {
         let cached = self.cached_order(order);
         let ts_now = self.clock.borrow().timestamp_ns();
 
-        let mut pending = OrderPendingUpdate::new(
+        let pending = OrderPendingUpdate::new(
             cached.trader_id(),
             cached.strategy_id(),
             cached.instrument_id(),
@@ -452,9 +453,9 @@ impl ExecutionHarness {
             ts_now,
             false,
             cached.venue_order_id(),
-        );
-
-        pending.causation_id = Some(command_id);
+            cached.pending_update_quantity(quantity),
+        )
+        .with_causation_id(Some(command_id));
         self.apply_pending_event(&OrderEventAny::PendingUpdate(pending));
     }
 
@@ -506,7 +507,7 @@ impl ExecutionHarness {
 const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Classifies which branch of the live execution routing fork handles an event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoutedKind {
     /// Typed order-event path.
     Order,

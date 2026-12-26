@@ -74,7 +74,7 @@ pub(super) enum HandlerCommand {
 }
 
 /// Events emitted by the handler for the outer client and downstream consumers.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub enum DeriveWsMessage {
     /// `public/login` succeeded. Consumed by the client's spawn loop to drive
     /// resubscription; not forwarded to data/execution layers.
@@ -859,6 +859,7 @@ mod tests {
                 .await
                 .unwrap(),
         );
+
         let cancel = CancellationToken::new();
         let generation = CancellationToken::new();
 
@@ -1538,7 +1539,6 @@ mod tests {
         });
 
         let error = response_rx.await.unwrap().expect_err("request failed");
-
         match error {
             DeriveWsError::JsonRpc {
                 code,

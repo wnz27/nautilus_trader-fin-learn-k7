@@ -28,9 +28,9 @@ use super::{consts::BINANCE_VENUE, enums::BinanceProductType};
 ///
 /// # Examples
 ///
-/// - ("BTCUSDT", UsdM) -> "BTCUSDT-PERP.BINANCE"
-/// - ("BTCUSDT_260925", UsdM) -> "BTCUSDT_260925.BINANCE"
-/// - ("ETHUSD_PERP", CoinM) -> "ETHUSD_PERP.BINANCE"
+/// - `("BTCUSDT", UsdM)` -> `"BTCUSDT-PERP.BINANCE"`
+/// - `("BTCUSDT_260925", UsdM)` -> `"BTCUSDT_260925.BINANCE"`
+/// - `("ETHUSD_PERP", CoinM)` -> `"ETHUSD_PERP.BINANCE"`
 #[must_use]
 pub fn format_instrument_id(symbol: &Ustr, product_type: BinanceProductType) -> InstrumentId {
     let nautilus_symbol = match product_type {
@@ -58,7 +58,7 @@ pub fn format_instrument_id(symbol: &Ustr, product_type: BinanceProductType) -> 
 /// # Examples
 ///
 /// - "BTCUSDT-PERP" → "BTCUSDT"
-/// - "ETHUSD_PERP" → "ETHUSD_PERP" (COIN-M format, kept as-is)
+/// - `"ETHUSD_PERP"` → `"ETHUSD_PERP"` (COIN-M format, kept as-is)
 /// - "BTCUSDT" → "BTCUSDT"
 #[must_use]
 pub fn format_binance_symbol(instrument_id: &InstrumentId) -> String {
@@ -79,7 +79,7 @@ pub fn format_binance_stream_symbol(instrument_id: &InstrumentId) -> String {
     format_binance_symbol(instrument_id).to_lowercase()
 }
 
-fn is_delivery_symbol(symbol: &str) -> bool {
+pub(crate) fn is_delivery_symbol(symbol: &str) -> bool {
     symbol
         .rsplit_once('_')
         .is_some_and(|(_, expiry)| expiry.len() == 6 && expiry.bytes().all(|b| b.is_ascii_digit()))

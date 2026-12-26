@@ -39,7 +39,7 @@ use crate::common::{
 };
 
 /// Configuration for Binance instrument loading.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",
@@ -140,7 +140,7 @@ impl BinanceInstrumentProviderConfig {
         }
 
         for (name, value) in &self.filters {
-            if value.is_array() {
+            if value.is_array() || value.is_null() {
                 filter_values(self, name)?;
             }
         }
@@ -179,7 +179,7 @@ fn validate_filter_strings(name: &str, value: &serde_json::Value) -> anyhow::Res
 }
 
 /// Spot market-data transport mode.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(module = "nautilus_trader.adapters.binance", eq, from_py_object)
@@ -199,7 +199,7 @@ pub enum BinanceSpotMarketDataMode {
 /// Configuration for Binance data client.
 ///
 /// Ed25519 API keys are required for SBE WebSocket streams.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",
@@ -364,7 +364,7 @@ impl ClientConfig for BinanceDataClientConfig {
 ///
 /// Global execution uses WebSocket API authentication with Ed25519 credentials.
 /// Binance US uses HMAC-signed HTTP requests and listen-key user data streams.
-#[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, bon::Builder)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(
     feature = "python",

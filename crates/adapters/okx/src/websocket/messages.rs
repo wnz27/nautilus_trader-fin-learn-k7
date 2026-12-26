@@ -56,7 +56,7 @@ use crate::{
     websocket::enums::OKXSubscriptionEvent,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub enum NautilusWsMessage {
     Data(Vec<Data>),
     Deltas(OrderBookDeltas),
@@ -81,7 +81,7 @@ pub enum NautilusWsMessage {
 }
 
 /// Represents an OKX WebSocket error.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OKXWebSocketError {
     /// Error code from OKX (e.g., "50101").
     pub code: String,
@@ -93,7 +93,7 @@ pub struct OKXWebSocketError {
     pub timestamp: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 #[allow(
     clippy::large_enum_variant,
     reason = "the variant size gap only crosses the threshold when high-precision widens the raw types"
@@ -292,6 +292,7 @@ impl Serialize for OKXSubscriptionArg {
             } else {
                 "instId"
             };
+
             map.serialize_entry(key, inst_id)?;
         }
 
@@ -671,7 +672,6 @@ fn parse_book_data<E: serde::de::Error>(mut fields: OKXWsFrameFields) -> Result<
     let arg = fields.take_arg()?;
     let action: OKXBookAction = take_typed(fields.action, "action")?;
     let data = fields.data.ok_or_else(|| E::missing_field("data"))?;
-
     if arg.channel == OKXWsChannel::BooksRpi {
         let data: Vec<OKXRpiBookMsg> = match data {
             OKXWsFrameData::RpiBook(data) => data,
@@ -1338,7 +1338,7 @@ pub struct OKXOrderMsg {
 }
 
 /// Represents an algo order message from WebSocket updates.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OKXAlgoOrderMsg {
     /// Algorithm ID.
@@ -1462,7 +1462,7 @@ pub struct OKXAlgoOrderMsg {
 }
 
 /// Parameters for WebSocket place order operation.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[builder(default)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
@@ -1509,7 +1509,7 @@ pub struct WsAttachAlgoOrdParams {
 }
 
 /// Parameters for WebSocket place order operation.
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
 pub struct WsPostOrderParams {
@@ -1598,7 +1598,7 @@ pub struct WsPostOrderParams {
 }
 
 /// Parameters for WebSocket cancel order operation (instType not included).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[builder(default)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
@@ -1614,7 +1614,7 @@ pub struct WsCancelOrderParams {
 }
 
 /// Parameters for WebSocket mass cancel operation.
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[builder(default)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
@@ -1626,7 +1626,7 @@ pub struct WsMassCancelParams {
 }
 
 /// Parameters for WebSocket amend order operation (instType not included).
-#[derive(Clone, Debug, Default, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Builder)]
 #[builder(default)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
@@ -1664,7 +1664,7 @@ pub struct WsAmendOrderParams {
 }
 
 /// Parameters for WebSocket algo order placement.
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
 pub struct WsPostAlgoOrderParams {
@@ -1720,7 +1720,7 @@ pub struct WsPostAlgoOrderParams {
 }
 
 /// Parameters for WebSocket cancel algo order operation.
-#[derive(Clone, Debug, Deserialize, Serialize, Builder)]
+#[derive(Clone, Debug, Serialize, Deserialize, Builder)]
 #[builder(setter(into, strip_option))]
 #[serde(rename_all = "camelCase")]
 pub struct WsCancelAlgoOrderParams {
@@ -1952,7 +1952,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(success_response).unwrap();
-
         match parsed {
             OKXWsFrame::OrderResponse {
                 id,
@@ -1979,7 +1978,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(failure_response).unwrap();
-
         match parsed {
             OKXWsFrame::OrderResponse {
                 id,
@@ -2010,7 +2008,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(subscription_json).unwrap();
-
         match parsed {
             OKXWsFrame::Subscription {
                 event,
@@ -2040,7 +2037,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(login_success).unwrap();
-
         match parsed {
             OKXWsFrame::Login {
                 event,
@@ -2065,7 +2061,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(error_json).unwrap();
-
         match parsed {
             OKXWsFrame::Error { arg, code, msg } => {
                 assert!(arg.is_none());
@@ -2086,7 +2081,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(error_json).unwrap();
-
         match parsed {
             OKXWsFrame::Error { arg, code, msg } => {
                 assert!(arg.is_none());
@@ -2109,7 +2103,6 @@ mod tests {
         }"#;
 
         let parsed: OKXWsFrame = serde_json::from_str(error_json).unwrap();
-
         match parsed {
             OKXWsFrame::Error { arg, code, msg } => {
                 let arg = arg.expect("subscription error arg");
@@ -2278,6 +2271,7 @@ mod tests {
         let OKXWsFrame::RpiBookData { arg, action, data } = snapshot else {
             panic!("Expected RPI book snapshot");
         };
+
         let snapshot = &data[0];
         assert_eq!(arg.channel, OKXWsChannel::BooksRpi);
         assert_eq!(arg.inst_id, Some(Ustr::from("OMI-USD")));
@@ -2305,6 +2299,7 @@ mod tests {
         let OKXWsFrame::RpiBookData { arg, action, data } = update else {
             panic!("Expected RPI book update");
         };
+
         let update = &data[0];
         assert_eq!(arg.channel, OKXWsChannel::BooksRpi);
         assert_eq!(arg.inst_id, Some(Ustr::from("OMI-USD")));
@@ -2340,7 +2335,6 @@ mod tests {
     #[rstest]
     fn test_data_event_parsing() {
         let parsed: OKXWsFrame = serde_json::from_str(&load_test_json("ws_trades.json")).unwrap();
-
         match parsed {
             OKXWsFrame::Data { arg, data } => {
                 assert_eq!(arg.channel, OKXWsChannel::Trades);
@@ -2781,6 +2775,7 @@ mod tests {
             inst_family: None,
             inst_id: Some(Ustr::from("ETH-USD-260925_ETH-USD-261225")),
         };
+
         let json = serde_json::to_value(&arg).unwrap();
         assert_eq!(json["channel"], "sprd-books5");
         assert_eq!(json["sprdId"], "ETH-USD-260925_ETH-USD-261225");
@@ -2795,6 +2790,7 @@ mod tests {
             inst_family: None,
             inst_id: Some(Ustr::from("BTC-USDT")),
         };
+
         let json = serde_json::to_value(&arg).unwrap();
         assert_eq!(json["instId"], "BTC-USDT");
         assert!(json.get("sprdId").is_none());

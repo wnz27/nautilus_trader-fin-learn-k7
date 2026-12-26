@@ -533,7 +533,7 @@ fn decimal_to_money_raw(
 const STANDARD_TO_DECIMAL_SCALE: i128 =
     10_i128.pow((FIXED_DECIMAL_SCALE as u8 - FIXED_PRECISION_STANDARD) as u32);
 
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum DataStreamingError {
     #[error("I/O error: {0}")]
     IoError(#[from] io::Error),
@@ -544,7 +544,7 @@ pub enum DataStreamingError {
     PythonError(#[from] PyErr),
 }
 
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum EncodingError {
     #[error("Empty data")]
     EmptyData,
@@ -1615,19 +1615,7 @@ pub fn book_deltas_to_arrow_record_batch_bytes(
 pub fn book_depths_to_arrow_record_batch_bytes(
     data: &[OrderBookDepth],
 ) -> Result<RecordBatch, EncodingError> {
-    if data.is_empty() {
-        return Err(EncodingError::EmptyData);
-    }
-    let metadata = OrderBookDepth::chunk_metadata(data);
-
-    if let Some(index) = data
-        .iter()
-        .position(|depth| !depth.matches_chunk_metadata(&metadata))
-    {
-        return Err(EncodingError::MixedMetadata { index });
-    }
-
-    OrderBookDepth::encode_batch(&metadata, data).map_err(EncodingError::ArrowError)
+    encode_batch_with_metadata(data)
 }
 
 /// Converts a vector of `QuoteTick` into an Arrow `RecordBatch`.
@@ -1749,7 +1737,10 @@ where
     }
 
     let metadata = T::chunk_metadata(data);
-    if let Some(index) = data.iter().position(|value| value.metadata() != metadata) {
+    if let Some(index) = data
+        .iter()
+        .position(|value| !value.matches_chunk_metadata(&metadata))
+    {
         return Err(EncodingError::MixedMetadata { index });
     }
 

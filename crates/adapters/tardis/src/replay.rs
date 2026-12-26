@@ -620,7 +620,7 @@ fn batch_and_write_greeks(
 /// # Panics
 ///
 /// Panics if the date is before 1970-01-01, as pre-epoch dates cannot be
-/// reliably represented as UnixNanos without overflow issues.
+/// reliably represented as `UnixNanos` without overflow issues.
 fn assert_post_epoch(date: Date) {
     let epoch = Date::constant(1970, 1, 1);
     assert!(
@@ -910,12 +910,12 @@ mod tests {
 
     #[rstest]
     fn test_trades_replay_catalog_round_trip() {
-        let instrument_id = InstrumentId::from("XBTUSD.BITMEX");
+        let instrument_id = InstrumentId::from("BTC-PERPETUAL.DERIBIT");
         let compression = ParquetCompression::Zstd.as_parquet_compression();
         let info = Arc::new(TardisInstrumentMiniInfo::new(
             instrument_id,
             None,
-            TardisExchange::Bitmex,
+            TardisExchange::Deribit,
             1,
             0,
         ));

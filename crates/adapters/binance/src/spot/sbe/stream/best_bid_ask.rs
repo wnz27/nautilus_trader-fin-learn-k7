@@ -13,7 +13,7 @@
 //  limitations under the License.
 // -------------------------------------------------------------------------------------------------
 
-//! BestBidAsk stream event decoder.
+//! `BestBidAsk` stream event decoder.
 //!
 //! Message layout (after 8-byte header):
 //! - eventTime: i64 (microseconds)
@@ -32,7 +32,7 @@ use super::{MessageHeader, StreamDecodeError};
 use crate::spot::sbe::cursor::SbeCursor;
 
 /// Best bid/ask stream event.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct BestBidAskStreamEvent {
     /// Event timestamp in microseconds.
     pub event_time_us: i64,

@@ -97,7 +97,7 @@ pub const COLLATERAL_APPROVAL_TARGETS: &[Address] = &[
 ];
 
 /// One transaction in the Polymarket approval plan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolymarketApproval {
     /// Approves a contract to spend pUSD collateral.
     Collateral {
@@ -140,10 +140,12 @@ pub fn approval_plan() -> impl Iterator<Item = PolymarketApproval> {
         })
 }
 
-/// Returns the V2 trading approvals for an explicit pUSD limit in six-decimal base units.
+/// Returns the V2 trading approvals for a pUSD allowance in six-decimal base units.
 ///
-/// The asset holder submits these calls. The collateral limit must cover BUY spend plus fees.
-/// This plan grants neither Router nor AutoRedeemer permission.
+/// The asset holder submits these calls. Starting with Polymarket's December 29, 2026 cutover,
+/// CLOB BUY orders require `U256::MAX` even when a lower amount covers spend and fees. The maximum
+/// gives `ExchangeV3` uncapped access to the wallet's pUSD. Authorize it explicitly.
+/// Router and `AutoRedeemer` permissions require separate grants.
 #[must_use]
 pub fn approval_plan_v2(collateral_allowance: U256) -> [PolymarketApproval; 2] {
     [
@@ -182,7 +184,7 @@ const DEPOSIT_WALLET_DOMAIN_NAME: &str = "DepositWallet";
 const DEPOSIT_WALLET_DOMAIN_VERSION: &str = "1";
 
 /// Validated exchange and EIP-712 domain for a market's orders and order IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OrderSigningContext {
     contract: Address,
     version: &'static str,
@@ -543,6 +545,7 @@ fn poly_1271_contents_hash(order: &Order) -> B256 {
         order.metadata,
         order.builder,
     );
+
     keccak256(tuple.abi_encode())
 }
 
@@ -556,6 +559,7 @@ fn poly_1271_wallet_struct_hash(contents_hash: B256, deposit_wallet: Address) ->
         deposit_wallet,
         FixedBytes::<32>::ZERO,
     );
+
     keccak256(tuple.abi_encode())
 }
 
@@ -567,6 +571,7 @@ fn exchange_domain_separator(context: OrderSigningContext) -> B256 {
         U256::from(POLYGON_CHAIN_ID),
         context.contract,
     );
+
     keccak256(tuple.abi_encode())
 }
 
@@ -579,7 +584,7 @@ fn typed_data_hash(domain_separator: B256, struct_hash: B256) -> B256 {
     keccak256(bytes)
 }
 
-/// Signs a ClobAuth EIP-712 message for L1 API authentication.
+/// Signs a `ClobAuth` EIP-712 message for L1 API authentication.
 ///
 /// Used to create or derive API credentials via the CLOB `/auth/api-key`
 /// and `/auth/derive-api-key` endpoints.
@@ -660,10 +665,12 @@ fn decimal_to_u256(d: Decimal, field: &str) -> Result<U256> {
     if normalized.scale() != 0 {
         return Err(Error::bad_request(format!("{field} must be an integer")));
     }
+
     let mantissa = normalized.mantissa();
     if mantissa < 0 {
         return Err(Error::bad_request(format!("{field} must be non-negative")));
     }
+
     Ok(U256::from(mantissa as u128))
 }
 
@@ -1361,6 +1368,7 @@ mod tests {
             private_key: String,
             vectors: Vec<Vector>,
         }
+
         #[derive(serde::Deserialize)]
         struct Vector {
             market_version: String,
@@ -1380,7 +1388,6 @@ mod tests {
         for vector in fixture.vectors {
             let context =
                 OrderSigningContext::new(Some(&vector.market_version), vector.neg_risk).unwrap();
-
             let role = if vector.signer_type == "SESSION_KEY" {
                 PolymarketSignerType::Session
             } else {
@@ -1414,8 +1421,9 @@ mod tests {
     }
 
     #[rstest]
-    fn test_v2_approval_plan_uses_explicit_limit_and_position_manager() {
-        let amount = U256::from(12_345_678_u64);
+    #[case::limited(U256::from(12_345_678_u64))]
+    #[case::maximum(U256::MAX)]
+    fn test_v2_approval_plan_uses_allowance_and_position_manager(#[case] amount: U256) {
         assert_eq!(
             approval_plan_v2(amount),
             [

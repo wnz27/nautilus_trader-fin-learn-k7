@@ -13,12 +13,13 @@
 //  limitations under the License.
 // -------------------------------------------------------------------------------------------------
 
-//! Integration tests for LiveNode lifecycle and handle control.
+//! Integration tests for `LiveNode` lifecycle and handle control.
 //!
 //! These tests use global logging state (one logger per process).
 //! Run with cargo-nextest for process isolation, or use --test-threads=1.
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::VecDeque,
     fmt::Debug,
@@ -31,13 +32,18 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use nautilus_common::{
-    actor::{DataActor, DataActorCore, data_actor::DataActorConfig, registry::get_actor_unchecked},
+    actor::{
+        self, CallbackDispatchError, DataActor, DataActorCore,
+        data_actor::DataActorConfig,
+        registry::{ActorEntry, get_actor_unchecked},
+    },
     cache::CacheView,
     clients::{DataClient, ExecutionClient, ExecutionReportTask},
     clock::Clock,
-    component::Component,
-    enums::Environment,
+    component::{Component, component_state},
+    enums::{ComponentState, Environment},
     factories::{ClientConfig, DataClientFactory, ExecutionClientFactory},
     live::{
         LiveClock, dst,
@@ -46,9 +52,11 @@ use nautilus_common::{
     logging::{logger::LoggerConfig, logging_sync_to_disk, writer::FileWriterConfig},
     messages::{
         DataEvent, ExecutionEvent,
+        data::DataResponseEnvelope,
         execution::{
             GenerateFillReports, GenerateOrderStatusReport, GenerateOrderStatusReports,
-            GeneratePositionStatusReports, QueryOrder, TradingCommand,
+            GenerateOrderStatusReportsBuilder, GeneratePositionStatusReports, QueryOrder,
+            TradingCommand,
         },
         system::{QueueStateChanged, ShutdownSystem},
     },
@@ -74,7 +82,7 @@ use nautilus_model::{
         AccountType, LiquiditySide, OmsType, OrderSide, OrderStatus, OrderType, PositionSide,
         TimeInForce,
     },
-    events::{OrderEventAny, account::state::AccountState},
+    events::{OrderEventAny, PositionEvent, account::state::AccountState},
     identifiers::{
         AccountId, ActorId, ClientId, ClientOrderId, ExecAlgorithmId, InstrumentId, PositionId,
         StrategyId, TradeId, TraderId, Venue, VenueOrderId,
@@ -105,10 +113,14 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 
+use super::dispatch_fixtures;
+
 mod dispatch;
 mod external_msgbus;
 mod lifecycle;
 mod routing;
+#[path = "../common/startup_execution.rs"]
+mod startup_execution;
 
 #[derive(Debug)]
 struct TestActor {
@@ -130,19 +142,30 @@ nautilus_actor!(TestActor);
 #[derive(Debug)]
 struct TestStrategy {
     core: StrategyCore,
+    stop_count: Rc<Cell<usize>>,
 }
 
 impl TestStrategy {
     fn new(config: StrategyConfig) -> Self {
         Self {
             core: StrategyCore::new(config),
+            stop_count: Rc::default(),
         }
     }
 }
 
-impl DataActor for TestStrategy {}
+impl DataActor for TestStrategy {
+    fn on_stop(&mut self) -> anyhow::Result<()> {
+        self.stop_count.set(self.stop_count.get() + 1);
+        Ok(())
+    }
+}
 
-nautilus_strategy!(TestStrategy);
+nautilus_strategy!(TestStrategy, {
+    fn external_order_instrument_ids(&self) -> Option<Vec<InstrumentId>> {
+        self.core.config.external_order_instrument_ids.clone()
+    }
+});
 
 #[derive(Debug)]
 struct PositionStartupStrategy {
@@ -227,33 +250,139 @@ impl DataActor for StopOnStartStrategy {
 nautilus_strategy!(StopOnStartStrategy);
 
 #[derive(Debug)]
-struct ClaimingTestStrategy {
+struct StartupTraceStrategy {
     core: StrategyCore,
     external_order_instrument_ids: Vec<InstrumentId>,
+    gtd_order_id: ClientOrderId,
+    trace: Rc<RefCell<Vec<String>>>,
+    hooked: Rc<tokio::sync::Notify>,
 }
 
-impl ClaimingTestStrategy {
-    fn new(strategy_id: StrategyId, instrument_id: InstrumentId) -> Self {
+impl StartupTraceStrategy {
+    fn new(
+        strategy_id: StrategyId,
+        instrument_id: InstrumentId,
+        gtd_order_id: ClientOrderId,
+        trace: Rc<RefCell<Vec<String>>>,
+    ) -> Self {
         let external_order_instrument_ids = vec![instrument_id];
 
         Self {
             core: StrategyCore::new(StrategyConfig {
                 strategy_id: Some(strategy_id),
                 external_order_instrument_ids: Some(external_order_instrument_ids.clone()),
+                manage_gtd_expiry: true,
                 ..Default::default()
             }),
             external_order_instrument_ids,
+            gtd_order_id,
+            trace,
+            hooked: Rc::new(tokio::sync::Notify::new()),
         }
     }
 }
 
-impl DataActor for ClaimingTestStrategy {}
+impl DataActor for StartupTraceStrategy {
+    fn on_start(&mut self) -> anyhow::Result<()> {
+        let closed = self
+            .cache()
+            .orders_closed_count(None, None, None, None, None);
+        let gtd_order_id = self.gtd_order_id;
+        let gtd_timer = self.has_gtd_expiry_timer(&gtd_order_id);
+        self.trace
+            .borrow_mut()
+            .push(format!("start closed={closed} gtd_timer={gtd_timer}"));
+        Ok(())
+    }
+}
 
-nautilus_strategy!(ClaimingTestStrategy, {
+nautilus_strategy!(StartupTraceStrategy, {
     fn external_order_instrument_ids(&self) -> Option<Vec<InstrumentId>> {
         Some(self.external_order_instrument_ids.clone())
     }
+
+    fn on_order_event(&mut self, event: OrderEventAny) {
+        self.trace
+            .borrow_mut()
+            .push(format!("hook {}", order_event_label(&event)));
+        self.hooked.notify_one();
+    }
 });
+
+#[derive(Debug)]
+struct StartupDeliveryStrategy {
+    core: StrategyCore,
+    external_order_instrument_ids: Vec<InstrumentId>,
+    trace: Rc<RefCell<Vec<String>>>,
+}
+
+impl DataActor for StartupDeliveryStrategy {
+    fn on_start(&mut self) -> anyhow::Result<()> {
+        self.trace.borrow_mut().push("start".to_string());
+        Ok(())
+    }
+}
+
+nautilus_strategy!(StartupDeliveryStrategy, {
+    fn external_order_instrument_ids(&self) -> Option<Vec<InstrumentId>> {
+        Some(self.external_order_instrument_ids.clone())
+    }
+
+    // Records a delivery in every state, where the provided handler runs only maintenance
+    fn handle_order_event(&mut self, event: OrderEventAny) {
+        self.trace
+            .borrow_mut()
+            .push(format!("deliver {}", order_event_label(&event)));
+    }
+
+    fn handle_position_event(&mut self, event: PositionEvent) {
+        self.trace
+            .borrow_mut()
+            .push(format!("deliver {}", position_event_label(&event)));
+    }
+});
+
+fn order_event_label(event: &OrderEventAny) -> String {
+    let client_order_id = event.client_order_id();
+
+    // A synthetic reconciliation order has a generated ID
+    let order = if client_order_id.as_str().starts_with("O-") {
+        client_order_id.as_str()
+    } else {
+        "synthetic"
+    };
+
+    format!("{:?} {order}", event.event_type())
+}
+
+fn position_event_label(event: &PositionEvent) -> &'static str {
+    match event {
+        PositionEvent::PositionOpened(_) => "PositionOpened",
+        PositionEvent::PositionChanged(_) => "PositionChanged",
+        PositionEvent::PositionClosed(_) => "PositionClosed",
+        PositionEvent::PositionAdjusted(_) => "PositionAdjusted",
+    }
+}
+
+#[derive(Debug)]
+struct StartupResponseActor {
+    core: DataActorCore,
+    trace: Rc<RefCell<Vec<String>>>,
+}
+
+impl DataActor for StartupResponseActor {
+    fn on_data_response(&mut self, _response: &DataResponseEnvelope) -> anyhow::Result<()> {
+        let orders = self
+            .cache()
+            .orders_total_count(None, None, None, None, None);
+        self.trace
+            .borrow_mut()
+            .push(format!("response orders={orders}"));
+        Ok(())
+    }
+}
+
+nautilus_actor!(StartupResponseActor);
 
 #[derive(Debug)]
 struct TestExecutionAlgorithm {
@@ -290,12 +419,15 @@ pub(crate) mod serial_tests {
         *,
     };
 
-    #[cfg(not(madsim))]
-    mod reconciliation_bench;
-
+    mod callbacks;
     mod lifecycle;
+    mod replay;
     mod report_acceptance;
     mod startup;
+    mod strategy;
+
+    #[cfg(not(madsim))]
+    mod reconciliation_bench;
 
     #[derive(Default)]
     struct FailingIngress {
@@ -1314,6 +1446,7 @@ pub(crate) mod serial_tests {
 
                     *state.report_thread.lock() = Some(std::thread::current().id());
                     Self::run_report_cpu(&state, request_count);
+
                     if order_reports_complete {
                         state
                             .report_response_returned
@@ -1671,6 +1804,7 @@ pub(crate) mod serial_tests {
         let exec_engine = node.kernel().exec_engine().clone();
         for event in events {
             exec_engine.borrow_mut().process(event);
+
             if let OrderEventAny::Filled(fill) = event {
                 node.exec_manager_mut().commit_recent_fill_if_applied(fill);
             }
@@ -1848,15 +1982,26 @@ pub(crate) mod serial_tests {
     }
 
     #[rstest]
-    fn test_live_node_build_preserves_sandbox_environment() {
+    fn test_live_node_build_preserves_sandbox_environment(#[values(false, true)] builder: bool) {
         let config = LiveNodeConfig {
             environment: Environment::Sandbox,
             trader_id: TraderId::from("TESTER-001"),
             ..Default::default()
         };
 
-        let node = LiveNode::build("TestNode".to_string(), Some(config)).unwrap();
+        let node = if builder {
+            LiveNode::builder(config.trader_id, config.environment)
+                .unwrap()
+                .build()
+                .unwrap()
+        } else {
+            LiveNode::build("TestNode".to_string(), Some(config)).unwrap()
+        };
 
+        assert_eq!(node.state(), NodeState::Idle);
+        assert!(!node.is_running());
+        assert_eq!(node.handle().state(), NodeState::Idle);
+        assert!(!node.handle().is_running());
         assert_eq!(node.environment(), Environment::Sandbox);
         assert_eq!(node.trader_id(), TraderId::from("TESTER-001"));
     }
@@ -1884,6 +2029,9 @@ pub(crate) mod serial_tests {
 
         assert_eq!(handle.state(), NodeState::Idle);
         assert!(!handle.should_stop());
+
+        handle.stop();
+        assert!(node.handle().should_stop());
     }
 
     #[rstest]
@@ -2101,43 +2249,6 @@ pub(crate) mod serial_tests {
     }
 
     #[rstest]
-    fn test_add_strategy_rejects_duplicate_external_order_claim() {
-        let mut node = LiveNode::build("TestNode".to_string(), None).unwrap();
-        let instrument_id = InstrumentId::from("AUDUSD.SIM");
-        let first_strategy =
-            ClaimingTestStrategy::new(StrategyId::from("CLAIM-001"), instrument_id);
-        let duplicate_strategy =
-            ClaimingTestStrategy::new(StrategyId::from("CLAIM-002"), instrument_id);
-
-        node.add_strategy(first_strategy).unwrap();
-        let result = node.add_strategy(duplicate_strategy);
-
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("already exists for CLAIM-001")
-        );
-    }
-
-    #[rstest]
-    fn test_add_exec_algorithm() {
-        let mut node = LiveNode::build("TestNode".to_string(), None).unwrap();
-
-        let config = ExecutionAlgorithmConfig {
-            exec_algorithm_id: Some(ExecAlgorithmId::from("TEST_ALGO")),
-            ..Default::default()
-        };
-
-        let algo = TestExecutionAlgorithm::new(config);
-
-        let result = node.add_exec_algorithm(algo);
-
-        assert!(result.is_ok());
-    }
-
-    #[rstest]
     fn test_add_exec_algorithm_registers_execute_endpoint() {
         let mut node = LiveNode::build("TestNode".to_string(), None).unwrap();
 
@@ -2151,23 +2262,6 @@ pub(crate) mod serial_tests {
         node.add_exec_algorithm(algo).unwrap();
 
         assert!(nautilus_common::msgbus::has_endpoint("MY_ALGO.execute"));
-    }
-
-    #[rstest]
-    fn test_handle_from_node_shares_state() {
-        let node = LiveNode::build("TestNode".to_string(), None).unwrap();
-        let handle = node.handle();
-
-        handle.stop();
-
-        assert!(handle.should_stop());
-    }
-
-    #[rstest]
-    fn test_node_starts_in_idle_state() {
-        let node = LiveNode::build("TestNode".to_string(), None).unwrap();
-
-        assert_eq!(node.state(), NodeState::Idle);
     }
 
     #[rstest]
@@ -2692,10 +2786,10 @@ pub(crate) mod serial_tests {
             stop_handle.stop();
         });
 
-        // With no clients, run() completes startup immediately and waits for stop signal
-        let result = node.run().await;
-
-        assert!(result.is_ok());
+        tokio::time::timeout(Duration::from_secs(5), node.run())
+            .await
+            .expect("run should complete after a stop request")
+            .unwrap();
         assert_eq!(handle.state(), NodeState::Stopped);
     }
 
@@ -2766,6 +2860,7 @@ pub(crate) mod serial_tests {
         let mut node = LiveNode::build("TestNode".to_string(), Some(config)).unwrap();
         let handle = node.handle();
         let state_handle = handle.clone();
+
         let log_thread = std::thread::spawn(move || {
             wait_until(|| state_handle.is_running(), Duration::from_secs(5));
             log::error!("LiveNode shutdown-on-error smoke test");
@@ -2775,43 +2870,6 @@ pub(crate) mod serial_tests {
         log_thread.join().unwrap();
 
         assert!(result.is_ok());
-        assert_eq!(handle.state(), NodeState::Stopped);
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn test_handle_stop_completes_within_timeout() {
-        let config = LiveNodeConfig {
-            exec_engine: LiveExecutionEngineConfig {
-                reconciliation: false,
-                ..Default::default()
-            },
-            delay_post_stop: Duration::from_millis(50),
-            ..Default::default()
-        };
-
-        let mut node = LiveNode::build("TestNode".to_string(), Some(config)).unwrap();
-        let handle = node.handle();
-
-        let stop_handle = handle.clone();
-
-        tokio::spawn(async move {
-            wait_until_async(
-                || async { stop_handle.is_running() },
-                Duration::from_secs(5),
-            )
-            .await;
-            stop_handle.stop();
-        });
-
-        // The biased select in the event loop prioritizes signals over data,
-        // so stop should complete well within 5 seconds even under load
-        let result = tokio::time::timeout(Duration::from_secs(5), node.run()).await;
-
-        assert!(
-            result.is_ok(),
-            "run() should complete within 5 seconds after stop"
-        );
         assert_eq!(handle.state(), NodeState::Stopped);
     }
 
@@ -3664,17 +3722,17 @@ pub(crate) mod serial_tests {
     }
 
     #[rstest]
+    #[case::matching_origin(Some("SOURCE-CLIENT"))]
     #[case::missing_origin(None)]
-    #[case::conflicting_origin(Some("OTHER"))]
     #[tokio::test]
-    async fn test_startup_mass_status_warns_on_untrusted_cached_order_origin(
+    async fn test_startup_mass_status_reconciles_matching_or_missing_cached_order_origin(
         #[case] cached_client_id: Option<&str>,
     ) {
         let source_client_id = ClientId::from("SOURCE-CLIENT");
         let source_account_id = AccountId::from("BLOCKING-REPORT-001");
         let source_venue = Venue::from("SOURCE");
-        let client_order_id = ClientOrderId::from("O-UNTRUSTED-SOURCE");
-        let venue_order_id = VenueOrderId::from("V-UNTRUSTED-SOURCE");
+        let client_order_id = ClientOrderId::from("O-CACHED-SOURCE");
+        let venue_order_id = VenueOrderId::from("V-CACHED-SOURCE");
         let state = StartupMassStatusClientState::default();
 
         let mut mass_status = ExecutionMassStatus::new(
@@ -3693,7 +3751,7 @@ pub(crate) mod serial_tests {
         )]);
         *state.mass_status.lock() = Some(mass_status);
         let mut node = live_node_with_available_mass_status(
-            "StartupMassStatusUntrustedOriginNode",
+            "StartupMassStatusCachedOriginNode",
             state.clone(),
             source_client_id,
             source_account_id,
@@ -3706,10 +3764,9 @@ pub(crate) mod serial_tests {
             cached_client_id.map(ClientId::from),
         );
 
-        node.start()
-            .await
-            .expect("untrusted cached order origin should warn, not abort startup");
+        node.start().await.unwrap();
 
+        assert_eq!(node.state(), NodeState::Running);
         assert!(state.registered_external_orders.lock().is_empty());
 
         {
@@ -3726,6 +3783,154 @@ pub(crate) mod serial_tests {
         }
 
         node.stop().await.unwrap();
+        node.dispose();
+    }
+
+    #[rstest]
+    #[case::order_by_client_id(false, true, false)]
+    #[case::order_by_venue_id(false, false, false)]
+    #[case::fill_by_client_id(true, true, false)]
+    #[case::fill_by_venue_id(true, false, false)]
+    #[case::order_claimed_during_raw_publish(false, true, true)]
+    #[tokio::test]
+    async fn test_startup_mass_status_rejects_conflicting_cached_order_origin(
+        #[case] fill_report: bool,
+        #[case] lookup_by_client_id: bool,
+        #[case] claim_during_raw_publish: bool,
+    ) {
+        let source_client_id = ClientId::from("SOURCE-CLIENT");
+        let other_client_id = ClientId::from("OTHER-CLIENT");
+        let account_id = AccountId::from("BLOCKING-REPORT-001");
+        let venue = Venue::from("SOURCE");
+        let client_order_id = ClientOrderId::from("O-CONFLICT");
+        let venue_order_id = VenueOrderId::from("V-CONFLICT");
+        let valid_client_order_id = ClientOrderId::from("O-MATCH");
+        let valid_venue_order_id = VenueOrderId::from("V-MATCH");
+        let state = StartupMassStatusClientState::default();
+
+        let reporting_venue_order_id = if lookup_by_client_id {
+            VenueOrderId::from("V-WITHOUT-INDEX")
+        } else {
+            venue_order_id
+        };
+
+        let reported_client_order_id = lookup_by_client_id.then_some(client_order_id);
+
+        let mut mass_status = ExecutionMassStatus::new(
+            source_client_id,
+            account_id,
+            venue,
+            UnixNanos::default(),
+            None,
+        );
+
+        mass_status.add_order_reports(vec![test_order_report(
+            account_id,
+            valid_client_order_id,
+            valid_venue_order_id,
+            OrderStatus::Canceled,
+        )]);
+
+        if fill_report {
+            let mut fill = reconciliation_fill_report(
+                client_order_id,
+                reporting_venue_order_id,
+                TradeId::from("T-CONFLICT"),
+                Price::from("100.0"),
+                Money::zero(Currency::USDT()),
+                UnixNanos::from(2_000_000),
+            );
+            fill.client_order_id = reported_client_order_id;
+            mass_status.add_fill_reports(vec![fill]);
+        } else {
+            let mut report = test_order_report(
+                account_id,
+                client_order_id,
+                reporting_venue_order_id,
+                OrderStatus::Canceled,
+            );
+            report.client_order_id = reported_client_order_id;
+            mass_status.add_order_reports(vec![report]);
+        }
+
+        *state.mass_status.lock() = Some(mass_status);
+        let mut node = live_node_with_available_mass_status(
+            "StartupMassStatusConflictingOriginNode",
+            state.clone(),
+            source_client_id,
+            account_id,
+            venue,
+        );
+        add_accepted_test_order_with_origin(
+            &node,
+            client_order_id,
+            venue_order_id,
+            (!claim_during_raw_publish).then_some(other_client_id),
+        );
+        add_accepted_test_order(
+            &node,
+            valid_client_order_id,
+            valid_venue_order_id,
+            source_client_id,
+        );
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        node.add_strategy(StartupDeliveryStrategy {
+            core: StrategyCore::new(StrategyConfig::default()),
+            external_order_instrument_ids: Vec::new(),
+            trace: trace.clone(),
+        })
+        .unwrap();
+
+        let raw_pattern: msgbus::MStr<msgbus::Pattern> =
+            MessagingSwitchboard::reconciliation_raw_order_status_report_topic().into();
+
+        let handler = claim_during_raw_publish.then(|| {
+            let cache = node.kernel().cache();
+
+            let handler = ShareableMessageHandler::from_typed(move |report: &OrderStatusReport| {
+                if report.client_order_id == Some(client_order_id) {
+                    cache
+                        .borrow_mut()
+                        .claim_order_clients(&[(client_order_id, other_client_id)])
+                        .unwrap();
+                }
+            });
+
+            msgbus::subscribe_any(raw_pattern, handler.clone(), None);
+            handler
+        });
+
+        let result = node.start().await;
+
+        if let Some(handler) = handler {
+            msgbus::unsubscribe_any(raw_pattern, &handler);
+        }
+
+        let error = result.expect_err("conflicting cached order origin should abort startup");
+        assert_eq!(
+            error.to_string(),
+            "Found 1 cached order(s) with an execution client origin conflicting with \
+             mass status client SOURCE-CLIENT (O-CONFLICT -> OTHER-CLIENT)",
+        );
+        assert_eq!(node.state(), NodeState::Stopped);
+        assert!(trace.borrow().is_empty());
+        assert!(state.registered_external_orders.lock().is_empty());
+
+        {
+            let cache = node.kernel().cache();
+            let cache = cache.borrow();
+            for (id, owner) in [
+                (client_order_id, other_client_id),
+                (valid_client_order_id, source_client_id),
+            ] {
+                let order = cache.order(&id).unwrap();
+                assert_eq!(order.status(), OrderStatus::Accepted);
+                assert_eq!(order.filled_qty(), Quantity::from("0.0"));
+                assert_eq!(order.events().len(), 3);
+                assert_eq!(cache.client_id(&id).copied(), Some(owner));
+            }
+        }
+
         node.dispose();
     }
 
@@ -3800,14 +4005,646 @@ pub(crate) mod serial_tests {
         node.dispose();
     }
 
+    fn startup_claim_node(
+        name: &str,
+        reconciliation: bool,
+        behavior: StartupMassStatusBehavior,
+    ) -> (LiveNode, StartupMassStatusClientState) {
+        let (builder, state) = startup_claim_builder(name, reconciliation, behavior);
+        let node = builder.build().unwrap();
+        add_reconciliation_test_state(&node);
+        (node, state)
+    }
+
+    fn startup_claim_builder(
+        name: &str,
+        reconciliation: bool,
+        behavior: StartupMassStatusBehavior,
+    ) -> (LiveNodeBuilder, StartupMassStatusClientState) {
+        let config = LiveNodeConfig {
+            exec_engine: LiveExecutionEngineConfig {
+                reconciliation,
+                generate_missing_orders: true,
+                ..Default::default()
+            },
+            delay_post_stop: Duration::ZERO,
+            timeout_disconnection: Duration::from_millis(50),
+            logging: LoggerConfig {
+                bypass_logging: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let state = StartupMassStatusClientState::default();
+        let factory = StartupMassStatusExecutionClientFactory::new(state.clone(), behavior)
+            .with_identity(
+                ClientId::from(StartupMassStatusExecutionClient::CLIENT_ID),
+                AccountId::from("BLOCKING-REPORT-001"),
+                crypto_perpetual_ethusdt().id().venue,
+            );
+        let builder = LiveNodeBuilder::from_config(config)
+            .unwrap()
+            .with_name(name)
+            .add_exec_client(
+                Some("startup-claim".to_string()),
+                Box::new(factory),
+                Box::new(StartupMassStatusExecutionClientConfig),
+            )
+            .unwrap();
+        (builder, state)
+    }
+
+    fn startup_claim_mass_status(reports: Vec<OrderStatusReport>) -> ExecutionMassStatus {
+        let mut mass_status = ExecutionMassStatus::new(
+            ClientId::from(StartupMassStatusExecutionClient::CLIENT_ID),
+            AccountId::from("BLOCKING-REPORT-001"),
+            crypto_perpetual_ethusdt().id().venue,
+            UnixNanos::default(),
+            None,
+        );
+
+        mass_status.add_order_reports(reports);
+        mass_status
+    }
+
+    // Latches a callback dispatch failure from inside a subscriber
+    fn latch_publication_failure() {
+        let topic = "startup.failure";
+        msgbus::subscribe_any(
+            topic.into(),
+            ShareableMessageHandler::from_any(|_: &dyn Any| panic!("simulated subscriber failure")),
+            None,
+        );
+        let result = std::panic::catch_unwind(|| msgbus::publish_any(topic.into(), &0));
+
+        assert!(result.is_err());
+        assert_eq!(
+            actor::callback_failure(),
+            Some(CallbackDispatchError::PublicationUnwound)
+        );
+    }
+
+    // The limit is 65,536 pending callbacks: three for each order exceed it in the first case,
+    // and the `OrderInitialized` callbacks of the collected orders alone in the second
     #[rstest]
+    #[case::collected_and_applied(21_846)]
+    #[case::collected(65_537)]
+    #[tokio::test(start_paused = true)]
+    async fn test_run_startup_mass_status_bounds_pending_callbacks(#[case] order_count: usize) {
+        let instrument_id = crypto_perpetual_ethusdt().id();
+        let account_id = AccountId::from("BLOCKING-REPORT-001");
+        let strategy_id = StrategyId::from("CLAIM-001");
+        let (mut node, state) = startup_claim_node(
+            "StartupMassStatusBoundNode",
+            true,
+            StartupMassStatusBehavior::Available,
+        );
+
+        let reports = (0..order_count)
+            .map(|index| {
+                test_order_report(
+                    account_id,
+                    ClientOrderId::from(format!("O-EXT-{index}").as_str()),
+                    VenueOrderId::from(format!("V-EXT-{index}").as_str()),
+                    OrderStatus::Canceled,
+                )
+            })
+            .collect();
+
+        *state.mass_status.lock() = Some(startup_claim_mass_status(reports));
+
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        node.add_strategy(StartupTraceStrategy::new(
+            strategy_id,
+            instrument_id,
+            ClientOrderId::from("O-EXT-0"),
+            trace.clone(),
+        ))
+        .unwrap();
+
+        let handle = node.handle();
+
+        let stop = async {
+            wait_until_async(
+                || async { !matches!(handle.state(), NodeState::Idle | NodeState::Starting) },
+                Duration::from_secs(30),
+            )
+            .await;
+            handle.stop();
+        };
+
+        let (result, ()) = tokio::join!(node.run_with_mode(NodeRunMode::Hosted), stop);
+
+        let failure = actor::callback_failure();
+        let closed = node.kernel().cache().borrow().orders_closed_count(
+            None,
+            None,
+            Some(&strategy_id),
+            None,
+            None,
+        );
+        node.dispose();
+
+        assert_eq!(result.map_err(|e| e.to_string()), Ok(()));
+        assert_eq!(failure, None);
+        assert_eq!(closed, order_count);
+        assert_eq!(
+            *trace.borrow(),
+            [format!("start closed={order_count} gtd_timer=false")]
+        );
+        assert_eq!(node.state(), NodeState::Stopped);
+    }
+
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn test_run_startup_reconciliation_callback_order() {
+        // One more than a callback pass delivers
+        const RESPONSE_COUNT: usize = 1025;
+        let instrument_id = crypto_perpetual_ethusdt().id();
+        let client_id = ClientId::from(StartupMassStatusExecutionClient::CLIENT_ID);
+        let account_id = AccountId::from("BLOCKING-REPORT-001");
+        let strategy_id = StrategyId::from("CLAIM-001");
+        let actor_id = ActorId::from("RESPONSE-ACTOR");
+        let gtd_order_id = ClientOrderId::from("O-GTD");
+        let gtd_venue_order_id = VenueOrderId::from("V-GTD");
+        let external_order_id = ClientOrderId::from("O-EXT-1");
+        let external_venue_order_id = VenueOrderId::from("V-EXT-1");
+        let (mut node, state) = startup_claim_node(
+            "StartupCallbackOrderNode",
+            true,
+            StartupMassStatusBehavior::Available,
+        );
+
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let strategy =
+            StartupTraceStrategy::new(strategy_id, instrument_id, gtd_order_id, trace.clone());
+        let hooked = strategy.hooked.clone();
+        node.add_strategy(strategy).unwrap();
+        node.add_actor(StartupResponseActor {
+            core: DataActorCore::new(DataActorConfig {
+                actor_id: Some(actor_id),
+                ..Default::default()
+            }),
+            trace: trace.clone(),
+        })
+        .unwrap();
+
+        // A cached GTD order with an armed expiry timer, which the venue reports as canceled
+        let expire_time =
+            UnixNanos::from(node.kernel().generate_timestamp_ns().as_u64() + 3_600_000_000_000);
+        let gtd_order = OrderTestBuilder::new(OrderType::Limit)
+            .trader_id(node.trader_id())
+            .strategy_id(strategy_id)
+            .client_order_id(gtd_order_id)
+            .instrument_id(instrument_id)
+            .quantity(Quantity::from("10.0"))
+            .price(Price::from("100.0"))
+            .time_in_force(TimeInForce::Gtd)
+            .expire_time(expire_time)
+            .build();
+
+        {
+            let cache = node.kernel().cache();
+            let mut cache = cache.borrow_mut();
+            cache
+                .add_order(gtd_order.clone(), None, Some(client_id), false)
+                .unwrap();
+            cache
+                .update_order(&TestOrderEventStubs::submitted(&gtd_order, account_id))
+                .unwrap();
+            cache
+                .update_order(&TestOrderEventStubs::accepted(
+                    &gtd_order,
+                    account_id,
+                    gtd_venue_order_id,
+                ))
+                .unwrap();
+        }
+
+        get_actor_unchecked::<StartupTraceStrategy>(&strategy_id.inner())
+            .set_gtd_expiry(&gtd_order)
+            .unwrap();
+
+        let mut gtd_report = test_order_report(
+            account_id,
+            gtd_order_id,
+            gtd_venue_order_id,
+            OrderStatus::Canceled,
+        );
+        gtd_report.time_in_force = TimeInForce::Gtd;
+        gtd_report.expire_time = Some(expire_time);
+        let external_report = test_order_report(
+            account_id,
+            external_order_id,
+            external_venue_order_id,
+            OrderStatus::Accepted,
+        );
+        let later_external_report = test_order_report(
+            account_id,
+            ClientOrderId::from("O-EXT-2"),
+            VenueOrderId::from("V-EXT-2"),
+            OrderStatus::Accepted,
+        );
+        *state.mass_status.lock() = Some(startup_claim_mass_status(vec![
+            external_report,
+            gtd_report,
+            later_external_report,
+        ]));
+
+        // No data client serves the requests, so each terminal response queues during connection
+        for _ in 0..RESPONSE_COUNT {
+            get_actor_unchecked::<StartupResponseActor>(&actor_id.inner())
+                .request_instrument(instrument_id, None, None, None, None)
+                .unwrap();
+        }
+
+        let topic = switchboard::get_event_order_topic(strategy_id);
+        let publications = trace.clone();
+
+        let handler = TypedHandler::from(move |event: &OrderEventAny| {
+            let gtd_timer = ActorEntry::<StartupTraceStrategy>::find(&strategy_id.inner())
+                .unwrap()
+                .step(|strategy| strategy.has_gtd_expiry_timer(&gtd_order_id))
+                .unwrap();
+            publications.borrow_mut().push(format!(
+                "publish {} gtd_timer={gtd_timer}",
+                order_event_label(event)
+            ));
+        });
+
+        msgbus::subscribe_order_events(topic.into(), handler.clone(), None);
+
+        let handle = node.handle();
+        let cache = node.kernel().cache();
+
+        let drive = async {
+            wait_until_async(|| async { handle.is_running() }, Duration::from_secs(30)).await;
+            let order = cache
+                .borrow()
+                .order(&external_order_id)
+                .map(|order| order.clone())
+                .unwrap();
+            let canceled =
+                TestOrderEventStubs::canceled(&order, account_id, Some(external_venue_order_id));
+            get_exec_event_sender()
+                .send(ExecutionEvent::Order(canceled))
+                .unwrap();
+            hooked.notified().await;
+            handle.stop();
+        };
+
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+            tokio::join!(node.run_with_mode(NodeRunMode::Hosted), drive)
+        })
+        .await
+        .unwrap();
+
+        msgbus::unsubscribe_order_events(topic.into(), &handler);
+        let failure = actor::callback_failure();
+        node.dispose();
+
+        // The responses settle before reconciliation, then each step's callbacks before the next
+        let mut expected = vec!["response orders=1".to_string(); RESPONSE_COUNT];
+        expected.extend(
+            [
+                "publish Initialized O-EXT-1 gtd_timer=true",
+                "publish Initialized O-EXT-2 gtd_timer=true",
+                "publish Accepted O-EXT-1 gtd_timer=true",
+                "publish Canceled O-GTD gtd_timer=true",
+                "publish Accepted O-EXT-2 gtd_timer=false",
+                "start closed=1 gtd_timer=false",
+                "publish Canceled O-EXT-1 gtd_timer=false",
+                "hook Canceled O-EXT-1",
+            ]
+            .map(String::from),
+        );
+
+        assert_eq!(result.map_err(|e| e.to_string()), Ok(()));
+        assert_eq!(failure, None);
+        assert_eq!(*trace.borrow(), expected);
+        assert_eq!(node.state(), NodeState::Stopped);
+    }
+
+    // Each delivery follows its own publication and precedes the next step's publication
+    #[rstest]
+    #[case::orders_and_fills(
+        true,
+        &[
+            "publish Initialized O-EXT",
+            "deliver Initialized O-EXT",
+            "publish Initialized O-ORPHAN",
+            "deliver Initialized O-ORPHAN",
+            "publish Accepted O-EXT",
+            "deliver Accepted O-EXT",
+            "publish Accepted O-ORPHAN",
+            "deliver Accepted O-ORPHAN",
+            "publish Filled O-ORPHAN",
+            "publish PositionOpened",
+            "deliver Filled O-ORPHAN",
+            "deliver PositionOpened",
+            "start",
+        ]
+    )]
+    #[case::position(
+        false,
+        &[
+            "publish Initialized synthetic",
+            "publish Accepted synthetic",
+            "deliver Initialized synthetic",
+            "deliver Accepted synthetic",
+            "publish Filled synthetic",
+            "publish PositionOpened",
+            "deliver Filled synthetic",
+            "deliver PositionOpened",
+            "start",
+        ]
+    )]
+    #[tokio::test(start_paused = true)]
+    async fn test_run_startup_mass_status_delivers_callbacks_after_each_step(
+        #[case] orders_and_fills: bool,
+        #[case] expected: &[&str],
+    ) {
+        let instrument_id = crypto_perpetual_ethusdt().id();
+        let account_id = AccountId::from("BLOCKING-REPORT-001");
+        let strategy_id = StrategyId::from("CLAIM-001");
+        let (mut node, state) = startup_claim_node(
+            "StartupCallbackPassNode",
+            true,
+            StartupMassStatusBehavior::Available,
+        );
+
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let external_order_instrument_ids = vec![instrument_id];
+        node.add_strategy(StartupDeliveryStrategy {
+            core: StrategyCore::new(StrategyConfig {
+                strategy_id: Some(strategy_id),
+                external_order_instrument_ids: Some(external_order_instrument_ids.clone()),
+                ..Default::default()
+            }),
+            external_order_instrument_ids,
+            trace: trace.clone(),
+        })
+        .unwrap();
+
+        // An external order and a fill with no order report, or a position with no fill
+        let mut mass_status = startup_claim_mass_status(Vec::new());
+
+        if orders_and_fills {
+            let mut orphan_fill = reconciliation_fill_report(
+                ClientOrderId::from("O-ORPHAN"),
+                VenueOrderId::from("V-ORPHAN"),
+                TradeId::from("T-ORPHAN"),
+                Price::from("100.0"),
+                Money::from("0 USDT"),
+                UnixNanos::from(2_000_000),
+            );
+            orphan_fill.venue_position_id = Some(PositionId::from("P-ORPHAN"));
+            mass_status.add_order_reports(vec![test_order_report(
+                account_id,
+                ClientOrderId::from("O-EXT"),
+                VenueOrderId::from("V-EXT"),
+                OrderStatus::Accepted,
+            )]);
+            mass_status.add_fill_reports(vec![orphan_fill]);
+        } else {
+            let position_report = reconciliation_position_report(Quantity::from("5.000"));
+            mass_status.add_position_reports(vec![position_report]);
+        }
+
+        *state.mass_status.lock() = Some(mass_status);
+
+        let order_topic = switchboard::get_event_order_topic(strategy_id);
+        let order_publications = trace.clone();
+        let order_handler = TypedHandler::from(move |event: &OrderEventAny| {
+            order_publications
+                .borrow_mut()
+                .push(format!("publish {}", order_event_label(event)));
+        });
+
+        msgbus::subscribe_order_events(order_topic.into(), order_handler.clone(), None);
+        let position_topic = switchboard::get_event_position_topic(strategy_id);
+        let position_publications = trace.clone();
+        let position_handler = TypedHandler::from(move |event: &PositionEvent| {
+            position_publications
+                .borrow_mut()
+                .push(format!("publish {}", position_event_label(event)));
+        });
+
+        msgbus::subscribe_position_events(position_topic.into(), position_handler.clone(), None);
+
+        let handle = node.handle();
+
+        let stop = async {
+            wait_until_async(
+                || async { !matches!(handle.state(), NodeState::Idle | NodeState::Starting) },
+                Duration::from_secs(30),
+            )
+            .await;
+            handle.stop();
+        };
+
+        let (result, ()) = tokio::join!(node.run_with_mode(NodeRunMode::Hosted), stop);
+
+        msgbus::unsubscribe_order_events(order_topic.into(), &order_handler);
+        msgbus::unsubscribe_position_events(position_topic.into(), &position_handler);
+        let failure = actor::callback_failure();
+        node.dispose();
+
+        assert_eq!(result.map_err(|e| e.to_string()), Ok(()));
+        assert_eq!(failure, None);
+        assert_eq!(*trace.borrow(), expected);
+        assert_eq!(node.state(), NodeState::Stopped);
+    }
+
+    #[rstest]
+    #[case::during_reconciliation(true, StartupMassStatusBehavior::Available)]
+    #[case::no_mass_status(true, StartupMassStatusBehavior::Unavailable)]
+    #[case::reconciliation_disabled(false, StartupMassStatusBehavior::Unavailable)]
+    #[tokio::test(start_paused = true)]
+    async fn test_run_startup_callback_failure_prevents_trader_start(
+        #[case] reconciliation: bool,
+        #[case] behavior: StartupMassStatusBehavior,
+    ) {
+        let instrument = crypto_perpetual_ethusdt();
+        let instrument_id = instrument.id();
+        let account_id = AccountId::from("BLOCKING-REPORT-001");
+        let strategy_id = StrategyId::from("CLAIM-001");
+        let client_order_id = ClientOrderId::from("O-EXT");
+        let (mut node, state) =
+            startup_claim_node("StartupCallbackFailureNode", reconciliation, behavior);
+
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        node.add_strategy(StartupTraceStrategy::new(
+            strategy_id,
+            instrument_id,
+            client_order_id,
+            trace.clone(),
+        ))
+        .unwrap();
+        *state.mass_status.lock() = Some(startup_claim_mass_status(vec![test_order_report(
+            account_id,
+            client_order_id,
+            VenueOrderId::from("V-EXT"),
+            OrderStatus::Accepted,
+        )]));
+
+        // The failure latches as reconciliation publishes its raw reports, or else during connection
+        let reconciles = matches!(behavior, StartupMassStatusBehavior::Available);
+        let raw_pattern: msgbus::MStr<msgbus::Pattern> =
+            MessagingSwitchboard::reconciliation_raw_order_status_report_topic().into();
+
+        let raw_handler = ShareableMessageHandler::from_typed(|_: &OrderStatusReport| {
+            latch_publication_failure();
+        });
+
+        let instrument_subscription = if reconciles {
+            msgbus::subscribe_any(raw_pattern, raw_handler.clone(), None);
+            None
+        } else {
+            *state.connect_instrument.lock() = Some(InstrumentAny::CryptoPerpetual(instrument));
+            let handler = TypedHandler::from(|_: &InstrumentAny| latch_publication_failure());
+            Some(InstrumentSubscription::new(
+                get_instruments_pattern(instrument_id.venue),
+                handler,
+            ))
+        };
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            node.run_with_mode(NodeRunMode::Hosted),
+        )
+        .await
+        .unwrap();
+
+        if reconciles {
+            msgbus::unsubscribe_any(raw_pattern, &raw_handler);
+        }
+
+        drop(instrument_subscription);
+        let error = result.unwrap_err();
+        let failure = actor::callback_failure();
+        let trader_state = node.kernel().trader().borrow().state();
+        let strategy_state = component_state(&strategy_id.inner()).unwrap();
+        let order_status = node
+            .kernel()
+            .cache()
+            .borrow()
+            .order(&client_order_id)
+            .map(|order| order.status());
+        node.dispose();
+
+        assert_eq!(error.to_string(), "Callback publication unwound");
+        assert_eq!(
+            error.downcast_ref::<CallbackDispatchError>(),
+            Some(&CallbackDispatchError::PublicationUnwound)
+        );
+        assert_eq!(failure, Some(CallbackDispatchError::PublicationUnwound));
+        assert_eq!(node.state(), NodeState::Stopped);
+        assert_eq!(trader_state, ComponentState::Ready);
+        assert_eq!(strategy_state, ComponentState::Ready);
+        assert_eq!(*trace.borrow(), Vec::<String>::new());
+        // Reconciliation finishes its correction after the failure latches
+        assert_eq!(order_status, reconciles.then_some(OrderStatus::Accepted));
+        assert_eq!(
+            state.mass_status_requested.load(Ordering::Relaxed),
+            reconciles
+        );
+    }
+
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn test_run_startup_callback_failure_skips_next_mass_status() {
+        let (builder, state) = startup_claim_builder(
+            "StartupCallbackFailureNextClientNode",
+            true,
+            StartupMassStatusBehavior::Available,
+        );
+        let next_client_id = ClientId::from("NEXT");
+        let next_account_id = AccountId::from("NEXT-001");
+        let next_venue = Venue::from("NEXT");
+        let next_state = StartupMassStatusClientState::default();
+        let next_factory = StartupMassStatusExecutionClientFactory::new(
+            next_state.clone(),
+            StartupMassStatusBehavior::Available,
+        )
+        .with_identity(next_client_id, next_account_id, next_venue);
+        let mut node = builder
+            .add_exec_client(
+                Some("next".to_string()),
+                Box::new(next_factory),
+                Box::new(StartupMassStatusExecutionClientConfig),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        add_reconciliation_test_state(&node);
+
+        // The node requests mass status in client registration order, which varies between runs
+        let client_ids = node.kernel().exec_engine().borrow().client_ids();
+        let (first_state, second_state, account_id, venue) = if client_ids[0] == next_client_id {
+            (next_state, state, next_account_id, next_venue)
+        } else {
+            let account_id = AccountId::from("BLOCKING-REPORT-001");
+            let venue = crypto_perpetual_ethusdt().id().venue;
+            (state, next_state, account_id, venue)
+        };
+
+        let report = test_order_report(
+            account_id,
+            ClientOrderId::from("O-EXT"),
+            VenueOrderId::from("V-EXT"),
+            OrderStatus::Accepted,
+        );
+        let mut mass_status =
+            ExecutionMassStatus::new(client_ids[0], account_id, venue, UnixNanos::default(), None);
+        mass_status.add_order_reports(vec![report]);
+        *first_state.mass_status.lock() = Some(mass_status);
+
+        let raw_pattern: msgbus::MStr<msgbus::Pattern> =
+            MessagingSwitchboard::reconciliation_raw_order_status_report_topic().into();
+
+        let raw_handler = ShareableMessageHandler::from_typed(|_: &OrderStatusReport| {
+            latch_publication_failure();
+        });
+
+        msgbus::subscribe_any(raw_pattern, raw_handler.clone(), None);
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            node.run_with_mode(NodeRunMode::Hosted),
+        )
+        .await
+        .unwrap();
+
+        msgbus::unsubscribe_any(raw_pattern, &raw_handler);
+        let error = result.unwrap_err();
+        let trader_state = node.kernel().trader().borrow().state();
+        node.dispose();
+
+        assert_eq!(
+            error.downcast_ref::<CallbackDispatchError>(),
+            Some(&CallbackDispatchError::PublicationUnwound)
+        );
+        assert_eq!(client_ids.len(), 2);
+        assert!(first_state.mass_status_requested.load(Ordering::Relaxed));
+        assert!(!second_state.mass_status_requested.load(Ordering::Relaxed));
+        assert_eq!(trader_state, ComponentState::Ready);
+    }
+
+    #[rstest]
+    #[case::manual(None)]
+    #[case::hosted(Some(NodeRunMode::Hosted))]
     #[tokio::test]
-    async fn test_strategy_start_failure_stops_partial_start_and_disposes_resources() {
+    async fn test_strategy_start_failure_stops_partial_start_and_disposes_resources(
+        #[case] mode: Option<NodeRunMode>,
+    ) {
         let config = LiveNodeConfig {
             exec_engine: LiveExecutionEngineConfig {
                 reconciliation: false,
                 ..Default::default()
             },
+            delay_post_stop: Duration::ZERO,
             timeout_disconnection: Duration::from_millis(50),
             ..Default::default()
         };
@@ -3817,12 +4654,15 @@ pub(crate) mod serial_tests {
             config,
             StartupMassStatusBehavior::Unavailable,
         );
-        node.add_strategy(TestStrategy::new(StrategyConfig {
+
+        let strategy = TestStrategy::new(StrategyConfig {
             strategy_id: Some(StrategyId::from("MANAGED-STOP-001")),
             manage_stop: true,
             ..Default::default()
-        }))
-        .unwrap();
+        });
+
+        let stop_count = strategy.stop_count.clone();
+        node.add_strategy(strategy).unwrap();
 
         node.add_strategy(FailingStartStrategy::new(StrategyConfig {
             strategy_id: Some(StrategyId::from("FAILING-START-001")),
@@ -3833,7 +4673,12 @@ pub(crate) mod serial_tests {
 
         let handle = node.handle();
 
-        let err = node.start().await.expect_err("strategy start should fail");
+        let result = match mode {
+            Some(mode) => node.run_with_mode(mode).await,
+            None => node.start().await,
+        };
+
+        let err = result.expect_err("strategy start should fail");
 
         assert!(
             err.to_string()
@@ -3841,6 +4686,8 @@ pub(crate) mod serial_tests {
             "unexpected error: {err:#}"
         );
         assert_eq!(handle.state(), NodeState::Stopped);
+        assert_eq!(stop_count.get(), 1);
+        assert!(state.disconnect_attempted.load(Ordering::Relaxed));
         assert!(!state.connected.load(Ordering::Relaxed));
         assert!(node.kernel().trader().borrow().is_stopped());
         assert_eq!(node.kernel().trader().borrow().component_count(), 2);
@@ -4264,14 +5111,14 @@ pub(crate) mod serial_tests {
     }
 
     #[rstest]
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn test_queue_monitor_unset_does_not_publish() {
         let config = LiveNodeConfig {
             exec_engine: LiveExecutionEngineConfig {
                 reconciliation: false,
                 ..Default::default()
             },
-            delay_post_stop: Duration::from_millis(50),
+            delay_post_stop: Duration::ZERO,
             ..Default::default()
         };
 
@@ -4297,14 +5144,26 @@ pub(crate) mod serial_tests {
                 Duration::from_secs(5),
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            get_data_event_sender()
+                .send(crate::dispatch_fixtures::stub_data_event())
+                .unwrap();
+            wait_until_async(
+                || async {
+                    let snapshot = stop_handle.metrics_snapshot();
+                    snapshot.data_events.dispatched == 1
+                        && snapshot.elapsed_ns > snapshot.data_events.last_dispatch_at_ns
+                },
+                Duration::from_secs(5),
+            )
+            .await;
+
             stop_handle.stop();
         });
 
-        let result = tokio::time::timeout(Duration::from_secs(5), node.run()).await;
-
-        assert!(result.is_ok(), "run() should complete within timeout");
-        assert!(result.unwrap().is_ok(), "run() should succeed");
+        tokio::time::timeout(Duration::from_secs(5), node.run())
+            .await
+            .expect("run should reach the maintenance tick after dispatch")
+            .unwrap();
         assert_eq!(handle.state(), NodeState::Stopped);
         assert!(received.borrow().is_empty());
         msgbus::get_message_bus().borrow_mut().dispose();
@@ -4409,7 +5268,7 @@ pub(crate) mod serial_tests {
     }
 
     #[rstest]
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn test_continuous_report_reconciliation_serializes_open_and_position_requests() {
         let config = LiveNodeConfig {
             exec_engine: LiveExecutionEngineConfig {
@@ -4419,7 +5278,7 @@ pub(crate) mod serial_tests {
                 position_check_interval_secs: Some(0.1),
                 ..Default::default()
             },
-            delay_post_stop: Duration::from_millis(50),
+            delay_post_stop: Duration::ZERO,
             ..Default::default()
         };
 
@@ -4452,20 +5311,19 @@ pub(crate) mod serial_tests {
                 Duration::from_secs(5),
             )
             .await;
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            let elapsed_ns = stop_handle.metrics_snapshot().elapsed_ns;
+            wait_until_async(
+                || async { stop_handle.metrics_snapshot().elapsed_ns > elapsed_ns },
+                Duration::from_secs(5),
+            )
+            .await;
             stop_handle.stop();
         });
 
-        let result = tokio::time::timeout(Duration::from_secs(2), node.run()).await;
-
-        assert!(
-            result.is_ok(),
-            "run() should not block while a report request is pending"
-        );
-        assert!(
-            result.unwrap().is_ok(),
-            "run() should stop cleanly after serializing report reconciliation"
-        );
+        tokio::time::timeout(Duration::from_secs(5), node.run())
+            .await
+            .expect("run should reach the next maintenance tick with an open report pending")
+            .unwrap();
         assert!(blocking_order_report_requested.load(Ordering::Relaxed));
         assert!(!position_report_requested.load(Ordering::Relaxed));
         assert!(!query_order_received.load(Ordering::Relaxed));
@@ -5395,6 +6253,83 @@ pub(crate) mod serial_tests {
 
         assert!(result.is_ok());
         assert!(state.instrument_received.load(Ordering::Relaxed));
+    }
+
+    #[rstest]
+    #[tokio::test(start_paused = true)]
+    async fn test_dropping_hosted_run_releases_pending_inline_report() {
+        let client_id = ClientId::from("BLOCKING-REPORT");
+        let report = canceled_order_report(
+            ClientOrderId::from("O-ABANDONED"),
+            VenueOrderId::from("V-ABANDONED"),
+        );
+        let state = BlockingReportClientState::default();
+        let mut factory = BlockingReportExecutionClientFactory::configurable(
+            client_id,
+            report.account_id,
+            state.clone(),
+        )
+        .with_order_reports(vec![report.clone()]);
+        factory.report_release = Some(Arc::new(tokio::sync::Notify::new()));
+        factory.report_release_once = true;
+        let mut node = reconciliation_node(
+            "AbandonedReportNode",
+            shutdown_report_test_config(Some(REPORT_CHECK_INTERVAL.as_secs_f64()), None),
+            factory,
+        );
+        let handle = node.handle();
+        let engine = Rc::clone(node.kernel().exec_engine());
+        let command = GenerateOrderStatusReportsBuilder::default()
+            .ts_init(0.into())
+            .open_only(true)
+            .build()
+            .unwrap();
+
+        let collect = || {
+            engine
+                .borrow()
+                .get_client(&client_id)
+                .unwrap()
+                .generate_order_status_reports(&command)
+                .now_or_never()
+                .expect("only the first inline report waits for release")
+        };
+
+        assert!(!actor::callbacks_queued());
+        let mut run = Box::pin(node.run_with_mode(NodeRunMode::Hosted));
+        tokio::select! {
+            result = &mut run => panic!("hosted run ended before its report was held: {result:?}"),
+            () = wait_until_async(
+                || async { state.bulk_order_report_requested.load(Ordering::Relaxed) },
+                Duration::from_secs(5),
+            ) => {}
+        }
+
+        assert!(actor::callbacks_queued());
+        assert_eq!(
+            collect().unwrap_err().to_string(),
+            "BLOCKING-REPORT report collection is already running"
+        );
+        assert_eq!(state.report_collections_active.load(Ordering::Relaxed), 1);
+
+        handle.stop();
+        drop(run);
+        assert!(!actor::callbacks_queued());
+
+        assert_eq!(handle.state(), NodeState::Running);
+        assert_eq!(state.report_collections_active.load(Ordering::Relaxed), 0);
+        assert!(!state.report_response_returned.load(Ordering::Relaxed));
+        assert_eq!(collect().unwrap(), vec![report]);
+
+        {
+            let mut engine = engine.borrow_mut();
+            let client = engine.get_client_adapter_mut(&client_id).unwrap();
+            assert!(client.is_connected());
+            client.disconnect().now_or_never().unwrap().unwrap();
+            assert!(!client.is_connected());
+        }
+
+        node.dispose();
     }
 
     #[rstest]
@@ -6581,6 +7516,7 @@ pub(crate) mod serial_tests {
         let mut order_reports = Vec::with_capacity(ORDER_COUNT);
         let mut fill_reports = Vec::with_capacity(ORDER_COUNT);
         let mut order_ids = Vec::with_capacity(ORDER_COUNT);
+
         for index in 0..ORDER_COUNT {
             let client_order_id = ClientOrderId::from(format!("O-STRESS-{index:02}").as_str());
             let venue_order_id = VenueOrderId::from(format!("V-STRESS-{index:02}").as_str());

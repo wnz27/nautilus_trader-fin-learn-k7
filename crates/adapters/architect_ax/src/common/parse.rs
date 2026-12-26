@@ -20,7 +20,7 @@ use std::io::{Cursor, Write};
 use anyhow::Context;
 use nautilus_core::nanos::UnixNanos;
 pub use nautilus_core::serialization::{
-    deserialize_decimal_or_zero, deserialize_optional_decimal,
+    deserialize_decimal_from_str, deserialize_decimal_or_zero, deserialize_optional_decimal,
     deserialize_optional_decimal_from_str, deserialize_optional_decimal_or_zero,
     deserialize_optional_decimal_str, parse_decimal, parse_optional_decimal,
     serialize_decimal_as_str, serialize_optional_decimal_as_str,
@@ -228,7 +228,7 @@ fn blake3_prefix(input: &[u8]) -> u64 {
 /// Creates a [`ClientOrderId`] from a cid value.
 ///
 /// Used when we receive an order with a cid but cannot resolve it to the
-/// original ClientOrderId (e.g., after restart when in-memory mapping is lost).
+/// original `ClientOrderId` (e.g., after restart when in-memory mapping is lost).
 #[must_use]
 pub fn cid_to_client_order_id(cid: u64) -> ClientOrderId {
     ClientOrderId::new(format!("CID-{cid}"))
@@ -520,6 +520,19 @@ mod tests {
         let result = map_bar_spec_to_candle_width(&spec);
         assert!(result.is_ok());
         assert!(matches!(result.unwrap(), AxCandleWidth::Minutes1));
+    }
+
+    #[rstest]
+    #[case(PriceType::Mark)]
+    #[case(PriceType::Index)]
+    fn test_map_bar_spec_rejects_reference_candles(#[case] price_type: PriceType) {
+        let spec = BarSpecification::new(1, BarAggregation::Minute, price_type);
+        let error = map_bar_spec_to_candle_width(&spec).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("AX candles do not support {price_type} bars")
+        );
     }
 
     #[rstest]

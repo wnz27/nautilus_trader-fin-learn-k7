@@ -43,6 +43,10 @@ use super::{
     config::StrategyConfig,
 };
 
+/// Completes trader shutdown after the indicated strategy has stopped.
+#[doc(hidden)]
+pub type StopDependencies = Rc<dyn Fn(Option<ActorId>) -> anyhow::Result<()>>;
+
 /// The core component of a [`Strategy`](crate::strategy::Strategy), managing data, orders,
 /// and state.
 ///
@@ -68,6 +72,7 @@ pub struct StrategyCore {
     pub(crate) market_exit_attempts: u64,
     pub(crate) market_exit_timer_name: Ustr,
     pub(crate) market_exit_tag: Ustr,
+    stop_dependencies: Option<StopDependencies>,
 }
 
 impl Debug for StrategyCore {
@@ -192,6 +197,7 @@ impl StrategyCore {
             market_exit_attempts: 0,
             market_exit_timer_name,
             market_exit_tag: Ustr::from("MARKET_EXIT"),
+            stop_dependencies: None,
         })
     }
 
@@ -365,11 +371,104 @@ impl StrategyCore {
         DataActorNative::cache_rc(self)
     }
 
+    /// Restores the order factory's ID counts from the cache.
+    ///
+    /// The framework calls this before a strategy's `on_load` and `on_start` hooks, so an override
+    /// cannot skip it. Does nothing before registration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cache is mutably borrowed or the order factory is already borrowed.
+    pub fn restore_order_id_counts(&self) {
+        if let Some(order_factory) = &self.order_factory {
+            order_factory
+                .borrow_mut()
+                .restore_id_counts(&self.cache_ref());
+        }
+    }
+
+    /// Checks that the order factory is available before stopping a backtest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the order factory is already borrowed.
+    pub fn check_backtest_reset(&self) -> anyhow::Result<()> {
+        self.order_factory_for_reset().map(|_| ())
+    }
+
+    /// Clears strategy runtime state after the backtest order cache has been cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the clock or order factory is already borrowed.
+    pub fn reset_backtest_state(&mut self) -> anyhow::Result<()> {
+        if let Some(mut factory) = self.order_factory_for_reset()? {
+            factory.reset_factory();
+        }
+
+        {
+            let mut clock = self.actor.try_clock_mut()?;
+            for (_, name) in self.gtd_timers.drain() {
+                clock.cancel_timer(name.as_str());
+            }
+
+            if self.is_exiting {
+                clock.cancel_timer(self.market_exit_timer_name.as_str());
+            }
+        }
+
+        self.managed_time_event_last_id = None;
+        self.reset_market_exit_state();
+
+        if let Some(manager) = &mut self.order_manager {
+            manager.reset();
+        }
+
+        Ok(())
+    }
+
+    fn order_factory_for_reset(&self) -> anyhow::Result<Option<RefMut<'_, OrderFactory>>> {
+        self.order_factory
+            .as_ref()
+            .map(|factory| {
+                factory
+                    .try_borrow_mut()
+                    .map_err(|e| anyhow::anyhow!("Cannot reset strategy order factory: {e}"))
+            })
+            .transpose()
+    }
+
+    /// Replaces the callback that stops trader dependencies after market exit.
+    ///
+    /// Pass `None` to take the pending callback.
+    #[doc(hidden)]
+    pub fn replace_stop_dependencies(
+        &mut self,
+        dependencies: Option<StopDependencies>,
+    ) -> Option<StopDependencies> {
+        std::mem::replace(&mut self.stop_dependencies, dependencies)
+    }
+
     /// Resets the market exit state.
     pub fn reset_market_exit_state(&mut self) {
         self.is_exiting = false;
         self.pending_stop = false;
+        self.stop_dependencies = None;
         self.market_exit_attempts = 0;
+    }
+
+    /// Returns whether a timer belongs to user code.
+    #[must_use]
+    pub fn is_user_timer(&self, name: Ustr) -> bool {
+        !(self.is_exiting && name == self.market_exit_timer_name
+            || self.gtd_timers.values().any(|timer| *timer == name))
+    }
+
+    /// Cancels every strategy-managed good-till-date expiry and releases its order ID.
+    pub fn cancel_gtd_expiries(&mut self) {
+        for timer_name in std::mem::take(&mut self.gtd_timers).into_values() {
+            self.clock_mut().cancel_timer(timer_name.as_str());
+        }
     }
 }
 

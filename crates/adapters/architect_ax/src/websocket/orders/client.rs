@@ -73,7 +73,7 @@ use crate::{
 pub type AxOrdersWsResult<T> = Result<T, AxOrdersWsClientError>;
 
 /// Shared caches for order state tracking between the client and consumers.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct OrdersCaches {
     /// Maps client order IDs to order metadata.
     pub orders_metadata: Arc<DashMap<ClientOrderId, OrderMetadata>>,
@@ -106,7 +106,7 @@ impl Default for OrdersCaches {
 }
 
 /// Error type for the Ax orders WebSocket client.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub enum AxOrdersWsClientError {
     /// Transport/connection error.
     Transport(String),
@@ -372,7 +372,7 @@ impl AxOrdersWebSocketClient {
         &self.caches.cid_to_client_order_id
     }
 
-    /// Resolves a cid to a ClientOrderId if the mapping exists.
+    /// Resolves a cid to a `ClientOrderId` if the mapping exists.
     #[must_use]
     pub fn resolve_cid(&self, cid: u64) -> Option<ClientOrderId> {
         self.caches.cid_to_client_order_id.get(&cid).map(|v| *v)
@@ -380,7 +380,7 @@ impl AxOrdersWebSocketClient {
 
     /// Registers an external order with the WebSocket handler for event tracking.
     ///
-    /// This allows the handler to create proper events (e.g., OrderCanceled, OrderFilled)
+    /// This allows the handler to create proper events (e.g., `OrderCanceled`, `OrderFilled`)
     /// for orders that were reconciled externally and not submitted through this client.
     ///
     /// Returns `false` if the instrument is not cached (registration skipped).

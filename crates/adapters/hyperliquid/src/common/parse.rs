@@ -26,10 +26,10 @@
 //! - **Limit**: Standard limit orders with GTC/IOC/ALO time-in-force.
 //!
 //! ### Conditional/Trigger Orders
-//! - **StopMarket**: Protective stop that triggers at specified price and executes at market.
-//! - **StopLimit**: Protective stop that triggers at specified price and executes at limit.
-//! - **MarketIfTouched**: Profit-taking/entry order that triggers and executes at market.
-//! - **LimitIfTouched**: Profit-taking/entry order that triggers and executes at limit.
+//! - **`StopMarket`**: Protective stop that triggers at specified price and executes at market.
+//! - **`StopLimit`**: Protective stop that triggers at specified price and executes at limit.
+//! - **`MarketIfTouched`**: Profit-taking/entry order that triggers and executes at market.
+//! - **`LimitIfTouched`**: Profit-taking/entry order that triggers and executes at limit.
 //!
 //! ## Order Semantics
 //!
@@ -68,11 +68,13 @@ use nautilus_model::{
     data::{bar::BarType, quote::QuoteTick},
     enums::{
         AggregationSource, BarAggregation, ContingencyType, OrderSide, OrderStatus, OrderType,
-        TimeInForce,
+        PriceType, TimeInForce,
     },
+    events::OrderDeniedReason,
     identifiers::{ClientOrderId, TradeId},
+    instruments::tick_scheme::SIGNIFICANT_FIGURES_TICK_SCHEME_DIGITS,
     orders::{Order, any::OrderAny},
-    types::{AccountBalance, Currency, MarginBalance, Money},
+    types::{AccountBalance, Currency, MarginBalance, Money, Price, Quantity},
 };
 use rust_decimal::Decimal;
 
@@ -146,6 +148,44 @@ pub fn make_fill_trade_id(
     TradeId::new(format!("{h:016x}-{oid:016x}"))
 }
 
+pub(crate) fn make_fill_report_trade_id(
+    is_settlement: bool,
+    hash: &str,
+    oid: u64,
+    px: Decimal,
+    sz: Decimal,
+    time: u64,
+    start_position: Decimal,
+) -> TradeId {
+    if !is_settlement {
+        return make_fill_trade_id(hash, oid, px, sz, time, start_position);
+    }
+
+    let identity = make_fill_trade_id(
+        hash,
+        oid,
+        px.normalize(),
+        sz.normalize(),
+        time,
+        start_position.normalize(),
+    );
+    TradeId::new(format!("S-{identity}"))
+}
+
+pub(crate) fn validate_settlement_terms(
+    venue_px: Decimal,
+    venue_qty: Decimal,
+    prior_qty: Decimal,
+    price: Price,
+    qty: Quantity,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        price.as_decimal() == venue_px && qty.as_decimal() == venue_qty && prior_qty == venue_qty,
+        "native settlement must represent the full position at instrument precision",
+    );
+    Ok(())
+}
+
 /// Round price down to the nearest valid tick size.
 #[inline]
 pub fn round_down_to_tick(price: Decimal, tick_size: Decimal) -> Decimal {
@@ -182,7 +222,6 @@ pub fn ensure_min_notional(
 }
 
 /// Round a decimal to at most N significant figures.
-/// Hyperliquid requires prices to have at most 5 significant figures.
 pub fn round_to_sig_figs(value: Decimal, sig_figs: u32) -> Decimal {
     if value.is_zero() {
         return Decimal::ZERO;
@@ -202,13 +241,22 @@ pub fn round_to_sig_figs(value: Decimal, sig_figs: u32) -> Decimal {
     }
 }
 
-/// Normalize price to the specified number of decimal places.
+/// Normalize a price to the venue's significant-figure and decimal limits.
+///
+/// Integer prices are valid regardless of their number of significant figures.
 pub fn normalize_price(price: Decimal, decimals: u8) -> Decimal {
-    // First round to 5 significant figures (Hyperliquid requirement)
-    let sig_fig_price = round_to_sig_figs(price, 5);
-    // Then truncate to max decimal places
+    let rounded = round_order_price(price);
     let scale = Decimal::from(10_u64.pow(decimals as u32));
-    (sig_fig_price * scale).floor() / scale
+    (rounded * scale).floor() / scale
+}
+
+fn round_order_price(price: Decimal) -> Decimal {
+    let integer_grid_min = Decimal::from(10_i64.pow(SIGNIFICANT_FIGURES_TICK_SCHEME_DIGITS));
+    if price.abs() >= integer_grid_min {
+        price.round()
+    } else {
+        round_to_sig_figs(price, SIGNIFICANT_FIGURES_TICK_SCHEME_DIGITS)
+    }
 }
 
 /// Normalize quantity to the specified number of decimal places.
@@ -430,6 +478,22 @@ pub fn time_in_force_to_hyperliquid_tif(
     }
 }
 
+pub(crate) fn validate_market_order_time_in_force(
+    order_type: OrderType,
+    time_in_force: TimeInForce,
+) -> Result<(), OrderDeniedReason> {
+    if time_in_force == TimeInForce::Fok
+        && matches!(
+            order_type,
+            OrderType::Market | OrderType::StopMarket | OrderType::MarketIfTouched
+        )
+    {
+        return Err(OrderDeniedReason::UnsupportedTimeInForce(time_in_force));
+    }
+
+    Ok(())
+}
+
 fn determine_tpsl_type(
     order_type: OrderType,
     order_side: OrderSide,
@@ -485,6 +549,11 @@ pub fn bar_type_to_interval(bar_type: &BarType) -> anyhow::Result<HyperliquidBar
         bar_type.aggregation_source() == AggregationSource::External,
         "Only EXTERNAL aggregation is supported"
     );
+    anyhow::ensure!(
+        !matches!(spec.price_type, PriceType::Mark | PriceType::Index),
+        "Hyperliquid candles do not support {} bars",
+        spec.price_type
+    );
 
     let interval = match spec.aggregation {
         BarAggregation::Minute => match step {
@@ -522,6 +591,10 @@ pub fn bar_type_to_interval(bar_type: &BarType) -> anyhow::Result<HyperliquidBar
 /// from the instrument cache (e.g., for SPOT instruments where the index
 /// cannot be derived from the symbol alone). `slippage_bps` controls the
 /// buffer applied when deriving a limit from a stop trigger price.
+///
+/// # Errors
+///
+/// Returns an error if a `Market`, `StopMarket`, or `MarketIfTouched` order uses `Fok`.
 pub fn order_to_hyperliquid_request_with_asset(
     order: &OrderAny,
     asset: u32,
@@ -540,6 +613,10 @@ pub fn order_to_hyperliquid_request_with_asset(
 }
 
 /// Converts a Nautilus order to Hyperliquid request with an explicit CLOID.
+///
+/// # Errors
+///
+/// Returns an error if a `Market`, `StopMarket`, or `MarketIfTouched` order uses `Fok`.
 pub fn order_to_hyperliquid_request_with_asset_and_cloid(
     order: &OrderAny,
     asset: u32,
@@ -548,6 +625,7 @@ pub fn order_to_hyperliquid_request_with_asset_and_cloid(
     slippage_bps: u32,
     cloid: Option<Cloid>,
 ) -> anyhow::Result<HyperliquidExchangePlaceOrderRequest> {
+    validate_market_order_time_in_force(order.order_type(), order.time_in_force())?;
     order_to_hyperliquid_request_with_optional_decimals(
         order,
         asset,
@@ -589,13 +667,12 @@ pub(crate) fn order_to_hyperliquid_request_with_optional_decimals(
         OrderType::StopMarket | OrderType::MarketIfTouched
     ) {
         match order.trigger_price() {
-            Some(tp) => {
-                let base = tp.as_decimal().normalize();
-                let derived = derive_limit_from_trigger(base, is_buy, slippage_bps);
-                let sig_rounded = round_to_sig_figs(derived, 5);
-                clamp_price_to_precision(sig_rounded, price_decimals.unwrap_or(2), is_buy)
-                    .normalize()
-            }
+            Some(tp) => derive_trigger_limit_price(
+                tp.as_decimal(),
+                is_buy,
+                price_decimals.unwrap_or(2),
+                slippage_bps,
+            ),
             None => Decimal::ZERO,
         }
     } else {
@@ -714,6 +791,17 @@ pub fn derive_market_order_price(
     let derived = derive_limit_from_trigger(base, is_buy, slippage_bps);
     let sig_rounded = round_to_sig_figs(derived, 5);
     clamp_price_to_precision(sig_rounded, price_decimals, is_buy).normalize()
+}
+
+/// Applies slippage to a reference price and rounds the limit to the venue price grid.
+pub(crate) fn derive_trigger_limit_price(
+    reference: Decimal,
+    is_buy: bool,
+    price_decimals: u8,
+    slippage_bps: u32,
+) -> Decimal {
+    let derived = derive_limit_from_trigger(reference, is_buy, slippage_bps);
+    clamp_price_to_precision(round_order_price(derived), price_decimals, is_buy).normalize()
 }
 
 /// Derives a limit price from a trigger price with a configurable
@@ -892,6 +980,29 @@ pub fn parse_trigger_order_type(is_market: bool, tpsl: &HyperliquidTpSl) -> Orde
     }
 }
 
+pub(crate) fn order_status_from_size(
+    venue_status: OrderStatus,
+    quantity: Quantity,
+    size_delta: Quantity,
+    may_resize: bool,
+) -> (OrderStatus, Quantity) {
+    // A venue `filled` row can carry a canceled remainder, as with IOC orders
+    let status = if venue_status == OrderStatus::Filled && size_delta < quantity {
+        OrderStatus::Canceled
+    } else {
+        venue_status
+    };
+
+    // The remaining size of a reduce-only order can shrink without an execution
+    let filled_qty = if may_resize && status != OrderStatus::Filled {
+        Quantity::zero(quantity.precision)
+    } else {
+        size_delta
+    };
+
+    (status, filled_qty)
+}
+
 /// Parses trigger semantics from a REST `orderType` label.
 ///
 /// REST order rows (`frontendOpenOrders`, `historicalOrders`) describe conditional orders with
@@ -918,7 +1029,7 @@ pub fn parse_trigger_order_type_label(label: &str) -> Option<(HyperliquidTpSl, b
 ///
 /// # Returns
 ///
-/// A tuple of (OrderStatus, optional trigger status string).
+/// A tuple of (`OrderStatus`, optional trigger status string).
 pub fn parse_order_status_with_trigger(
     status: HyperliquidOrderStatus,
     trigger_activated: Option<bool>,
@@ -1236,6 +1347,7 @@ pub(crate) fn is_false_or_none(value: &Option<bool>) -> bool {
 mod tests {
     use std::str::FromStr;
 
+    use nautilus_core::UUID4;
     use nautilus_model::{
         enums::{OrderSide, TimeInForce, TriggerType},
         identifiers::{ClientOrderId, InstrumentId, StrategyId, TraderId},
@@ -1248,6 +1360,21 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
+
+    #[rstest]
+    #[case("MARK")]
+    #[case("INDEX")]
+    fn test_bar_type_to_interval_rejects_reference_candles(#[case] price_type: &str) {
+        let bar_type = BarType::from(
+            format!("BTC-USD-PERP.HYPERLIQUID-1-MINUTE-{price_type}-EXTERNAL").as_str(),
+        );
+        let error = bar_type_to_interval(&bar_type).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("Hyperliquid candles do not support {price_type} bars")
+        );
+    }
 
     #[rstest]
     fn test_make_fill_trade_id_is_stable() {
@@ -1518,15 +1645,20 @@ mod tests {
     }
 
     #[rstest]
-    fn test_normalize_price() {
-        // Now includes 5 sig fig rounding first
-        assert_eq!(normalize_price(dec!(100.12345), 2), dec!(100.12));
-        assert_eq!(normalize_price(dec!(100.19999), 2), dec!(100.2)); // Rounded to 5 sig figs first
-        assert_eq!(normalize_price(dec!(100.999), 0), dec!(101)); // 100.999 -> 101.00 (5 sig) -> 101
-        assert_eq!(normalize_price(dec!(100.12345), 4), dec!(100.12)); // 5 sig figs = 100.12
-
-        // BTC-like prices get rounded to 5 sig figs
-        assert_eq!(normalize_price(dec!(104567.3), 1), dec!(104570));
+    #[case(dec!(100.12345), 2, dec!(100.12))]
+    #[case(dec!(100.19999), 2, dec!(100.20))]
+    #[case(dec!(100.999), 0, dec!(101))]
+    #[case(dec!(100.12345), 4, dec!(100.12))]
+    #[case(dec!(99999.9), 1, dec!(100000))]
+    #[case(dec!(123456), 1, dec!(123456))]
+    #[case(dec!(104567.3), 1, dec!(104567))]
+    #[case(dec!(123456.8), 1, dec!(123457))]
+    fn test_normalize_price(
+        #[case] price: Decimal,
+        #[case] decimals: u8,
+        #[case] expected: Decimal,
+    ) {
+        assert_eq!(normalize_price(price, decimals), expected);
     }
 
     #[rstest]
@@ -1786,35 +1918,27 @@ mod tests {
             None,
             None,
             None,
-            Default::default(),
-            Default::default(),
+            UUID4::new(),
+            UnixNanos::default(),
         ))
     }
 
     #[rstest]
-    // ETH-like (precision=2): clamping is a no-op
-    #[case(OrderSide::Sell, "2470.00", 2)]
-    #[case(OrderSide::Buy, "2470.00", 2)]
-    // BTC-like (precision=1): clamping is a no-op
-    #[case(OrderSide::Sell, "104567.3", 1)]
-    #[case(OrderSide::Buy, "104567.3", 1)]
-    // Low-price token (precision=4): clamping is a no-op
-    #[case(OrderSide::Sell, "0.50", 4)]
-    #[case(OrderSide::Buy, "0.50", 4)]
-    // Clamping materially changes: ETH trigger at precision=1
-    // SELL: 2470 * 0.995 = 2457.65 → sig5 = 2457.6 → floor(1dp) = 2457.6
-    // BUY:  2470 * 1.005 = 2482.35 → sig5 = 2482.4 → ceil(1dp) = 2482.4
-    #[case(OrderSide::Sell, "2470.00", 1)]
-    #[case(OrderSide::Buy, "2470.00", 1)]
-    // Clamping materially changes: precision=0 forces integer
-    // SELL: 2470 * 0.995 = 2457.65 → sig5 = 2457.6 → floor(0dp) = 2457
-    // BUY:  2470 * 1.005 = 2482.35 → sig5 = 2482.4 → ceil(0dp) = 2483
-    #[case(OrderSide::Sell, "2470.00", 0)]
-    #[case(OrderSide::Buy, "2470.00", 0)]
+    #[case(OrderSide::Sell, "2470.00", 2, dec!(2457.6))]
+    #[case(OrderSide::Buy, "2470.00", 2, dec!(2482.4))]
+    #[case(OrderSide::Sell, "104567.3", 1, dec!(104044))]
+    #[case(OrderSide::Buy, "104567.3", 1, dec!(105090))]
+    #[case(OrderSide::Sell, "0.50", 4, dec!(0.4975))]
+    #[case(OrderSide::Buy, "0.50", 4, dec!(0.5025))]
+    #[case(OrderSide::Sell, "2470.00", 1, dec!(2457.6))]
+    #[case(OrderSide::Buy, "2470.00", 1, dec!(2482.4))]
+    #[case(OrderSide::Sell, "2470.00", 0, dec!(2457))]
+    #[case(OrderSide::Buy, "2470.00", 0, dec!(2483))]
     fn test_order_to_request_stop_market_derives_limit_from_trigger(
         #[case] side: OrderSide,
         #[case] trigger_str: &str,
         #[case] price_decimals: u8,
+        #[case] expected: Decimal,
     ) {
         let order = stop_market_order(side, trigger_str);
         let request = order_to_hyperliquid_request_with_asset(
@@ -1845,10 +1969,6 @@ mod tests {
             assert!(!request.is_buy);
         }
 
-        // Price must equal the full pipeline: derive -> sig figs -> clamp -> normalize
-        let derived = derive_limit_from_trigger(trigger, is_buy, DEFAULT_MARKET_SLIPPAGE_BPS);
-        let sig_rounded = round_to_sig_figs(derived, 5);
-        let expected = clamp_price_to_precision(sig_rounded, price_decimals, is_buy).normalize();
         assert_eq!(request.price, expected);
 
         // Decimal places must not exceed instrument precision
@@ -2095,8 +2215,8 @@ mod tests {
             Price::from(ask),
             Quantity::from("1"),
             Quantity::from("1"),
-            Default::default(),
-            Default::default(),
+            UnixNanos::default(),
+            UnixNanos::default(),
         )
     }
 
@@ -2736,8 +2856,8 @@ mod tests {
             None,
             None,
             None,
-            Default::default(),
-            Default::default(),
+            UUID4::new(),
+            UnixNanos::default(),
         ))
     }
 
@@ -2766,6 +2886,31 @@ mod tests {
             order_to_hyperliquid_request_with_asset(&limit_order(price), 0, decimals, false, 50)
                 .unwrap();
         assert_eq!(request.price, Decimal::from_str(price).unwrap());
+    }
+
+    #[rstest]
+    #[case(OrderSide::Buy, "110431")]
+    #[case(OrderSide::Sell, "110439")]
+    fn test_stop_market_request_preserves_integer_trigger(
+        #[case] side: OrderSide,
+        #[case] trigger: &str,
+    ) {
+        let request = order_to_hyperliquid_request_with_asset(
+            &stop_market_order(side, trigger),
+            0,
+            1,
+            true,
+            0,
+        )
+        .unwrap();
+        let price = Decimal::from_str(trigger).unwrap();
+
+        let HyperliquidExchangeOrderKind::Trigger { trigger } = request.kind else {
+            panic!("expected a trigger order");
+        };
+
+        assert_eq!(request.price, price);
+        assert_eq!(trigger.trigger_px, price);
     }
 
     #[rstest]

@@ -54,7 +54,9 @@ use super::{
     },
 };
 use crate::common::{
-    consts::COINAPI_NAUTILUS_REFERRER, credential::is_valid_api_key, enums::OhlcvPeriod,
+    consts::COINAPI_NAUTILUS_REFERRER,
+    credential::{is_canonical_loopback, is_valid_api_key},
+    enums::OhlcvPeriod,
 };
 
 /// Primary CoinAPI Market Data REST endpoint, including its version prefix.
@@ -79,9 +81,9 @@ static FLAT_FILES_URL: LazyLock<Url> = LazyLock::new(|| {
 /// This is a local safety limit, not the provider's billing ledger, and it does
 /// not coordinate with other clients. Flat Files downloads use separate provider billing and do
 /// not consume this REST allowance. Both services share the concurrency and retry controls.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct CoinApiHttpConfig {
-    /// Base URL including the version prefix; accepts local simulated peers.
+    /// HTTPS endpoint including the version prefix, or HTTP for a direct canonical loopback IP.
     pub base_url: String,
     /// Optional explicit proxy URL; ambient system proxies remain disabled.
     pub proxy_url: Option<SecretString>,
@@ -116,7 +118,7 @@ impl Default for CoinApiHttpConfig {
 ///
 /// `is_truncated` reports that the credit budget stopped paging before the window or limit was
 /// exhausted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryPages<T> {
     pub records: Vec<T>,
     pub is_truncated: bool,
@@ -172,6 +174,15 @@ impl CoinApiHttpClient {
         {
             return Err(Error::Validation(
                 "base URL must be HTTP(S) without credentials, query, or fragment".into(),
+            ));
+        }
+
+        if base_url.scheme() == "http"
+            && (config.proxy_url.is_some() || !is_canonical_loopback(&config.base_url, &base_url))
+        {
+            return Err(Error::Validation(
+                "base URL must use HTTPS unless connecting directly to a canonical loopback IP"
+                    .into(),
             ));
         }
 

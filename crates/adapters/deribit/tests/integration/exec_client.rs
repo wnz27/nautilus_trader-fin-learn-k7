@@ -43,22 +43,26 @@ use axum::{
     routing::{get, post},
 };
 use nautilus_common::{
+    actor::DataActor,
     cache::Cache,
     clients::{ExecutionClient, ExecutionReportTask},
     clock::VirtualClock,
+    enums::Environment,
     live::runner::{
-        replace_exec_event_sender, replace_system_event_sender, set_exec_event_sender,
-        try_get_exec_event_sender,
+        replace_data_event_sender, replace_exec_event_sender, replace_system_event_sender,
+        set_exec_event_sender, try_get_exec_event_sender,
     },
     messages::{
-        ExecutionEvent, SystemEvent,
+        DataEvent, ExecutionEvent, SystemEvent,
         execution::{
             BatchCancelOrders, CancelAllOrders, CancelOrder, ExecutionReport, GenerateFillReports,
             GenerateOrderStatusReport, GenerateOrderStatusReports, GeneratePositionStatusReports,
             ModifyOrder, SubmitOrder, SubmitOrderList,
         },
-        system::SocketState,
+        system::{SocketState, SocketStateChanged},
     },
+    msgbus::{publish_instrument, switchboard::get_instrument_topic},
+    runner::{TimeEventMessage, TimeEventSender, get_time_event_sender, replace_time_event_sender},
     testing::wait_until_async,
 };
 use nautilus_core::{DurationNanos, UUID4, UnixNanos, time::get_atomic_clock_realtime};
@@ -66,35 +70,46 @@ use nautilus_deribit::{
     common::{
         consts::{DERIBIT_CLIENT_ID, DERIBIT_VENUE},
         enums::DeribitEnvironment,
+        parse::parse_deribit_instrument_any,
     },
     config::DeribitExecutionClientConfig,
     execution::DeribitExecutionClient,
+    factories::DeribitExecutionClientFactory,
     http::{
         client::DeribitHttpClient,
         models::{DeribitCurrency, DeribitProductType},
     },
-    websocket::enums::DeribitWsMethod,
+    websocket::{enums::DeribitWsMethod, error::DeribitWsError},
 };
 use nautilus_live::{
     ExecutionClientCore, SocketReconnectRegistry, SocketReconnectRequestOutcome,
+    builder::LiveNodeBuilder,
+    config::{LiveExecutionEngineConfig, LiveRiskEngineConfig},
     execution::manager::{ExecutionManager, ExecutionManagerConfig},
+    node::{LiveNodeHandle, NodeRunMode},
 };
 use nautilus_model::{
     accounts::{AccountAny, MarginAccount},
+    data::Data,
     enums::{
         AccountType, LiquiditySide, OmsType, OrderSide, OrderStatus, OrderType, PositionSide,
         TimeInForce, TriggerType,
     },
-    events::{AccountState, OrderEventAny},
+    events::{AccountState, OrderEventAny, OrderFilled, order::spec::OrderPendingUpdateSpec},
     identifiers::{
         AccountId, ClientOrderId, InstrumentId, OrderListId, StrategyId, TradeId, TraderId,
         VenueOrderId,
     },
+    instruments::{Instrument, InstrumentAny},
     orders::{Order, OrderAny, OrderList, OrderTestBuilder, stubs::TestOrderEventStubs},
     reports::{FillReport, OrderStatusReport},
-    types::{AccountBalance, Currency, Money, Price, Quantity},
+    types::{AccountBalance, Currency, CurrencyLookupError, Money, Price, Quantity},
 };
-use nautilus_network::http::HttpClient;
+use nautilus_network::{http::HttpClient, websocket::TransportBackend};
+use nautilus_trading::{
+    nautilus_strategy,
+    strategy::{Strategy, StrategyConfig, StrategyCore},
+};
 use rstest::rstest;
 use rust_decimal_macros::dec;
 use serde::Deserialize;
@@ -111,7 +126,7 @@ fn load_json(filename: &str) -> Value {
     serde_json::from_str(&content).expect("invalid json")
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 enum CommandResponse {
     #[default]
     Success,
@@ -123,7 +138,7 @@ enum CommandResponse {
     },
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct CommandResponses {
     submit: CommandResponse,
     cancel: CommandResponse,
@@ -131,7 +146,7 @@ struct CommandResponses {
     cancel_all: CommandResponse,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum CommandOrderState {
     Open,
     Cancelled,
@@ -151,18 +166,46 @@ struct TestServerState {
     connection_count: Arc<tokio::sync::Mutex<usize>>,
     subscriptions: Arc<tokio::sync::Mutex<Vec<String>>>,
     subscription_events: Arc<tokio::sync::Mutex<Vec<(String, bool)>>>,
+    subscription_response_gate: ResponseGate,
+    omit_portfolio_ack: Arc<AtomicBool>,
     authenticated: Arc<AtomicBool>,
     auth_request_count: Arc<AtomicUsize>,
+    auth_response_gate: ResponseGate,
+    authentication_rejections: Arc<AtomicUsize>,
     disconnect_trigger: Arc<AtomicBool>,
     command_responses: Arc<tokio::sync::Mutex<CommandResponses>>,
     command_request_count: Arc<AtomicUsize>,
     command_requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
     command_request_texts: Arc<tokio::sync::Mutex<Vec<String>>>,
+    fill_market_orders: Arc<AtomicBool>,
     order_lookup_responses: Arc<tokio::sync::Mutex<HashMap<String, (StatusCode, Value)>>>,
     order_lookup_requests: Arc<tokio::sync::Mutex<Vec<Value>>>,
+    open_orders_response_gate: ResponseGate,
     user_trades_result: Arc<tokio::sync::Mutex<Value>>,
+    unfiltered_instrument_trades: Arc<AtomicBool>,
     positions_result: Arc<tokio::sync::Mutex<Option<Value>>>,
+    positions_response_gate: ResponseGate,
     instrument_requests: Arc<AtomicUsize>,
+    instrument_response_permits: Arc<tokio::sync::Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    spot_tick_size: Arc<tokio::sync::Mutex<Option<Value>>>,
+    get_instruments_count: Arc<AtomicUsize>,
+    fail_get_instruments: Arc<AtomicBool>,
+    fail_account_snapshot: Arc<AtomicBool>,
+    notification: Arc<tokio::sync::Mutex<Option<Value>>>,
+    hold_ws_upgrades: Arc<AtomicBool>,
+    ws_upgrade_attempts: Arc<AtomicUsize>,
+}
+
+type ResponseGate = Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>;
+
+impl TestServerState {
+    fn subscription_acknowledgments(&self, mut channels: Vec<String>) -> Vec<String> {
+        if self.omit_portfolio_ack.load(Ordering::Relaxed) {
+            channels.retain(|channel| channel != "user.portfolio.any");
+        }
+
+        channels
+    }
 }
 
 async fn handle_jsonrpc_request(
@@ -174,46 +217,31 @@ async fn handle_jsonrpc_request(
     let params = request.get("params").cloned();
 
     match method {
-        "public/get_instruments" => handle_get_instruments(id, params).await,
-        "public/get_instrument" => {
-            state.instrument_requests.fetch_add(1, Ordering::Relaxed);
-            let name = params
-                .as_ref()
-                .and_then(|value| value.get("instrument_name"))
-                .and_then(|value| value.as_str());
+        "public/get_instruments" => {
+            state.get_instruments_count.fetch_add(1, Ordering::SeqCst);
 
-            let mut data = if name == Some("BTC_USDC") {
-                json!({
+            if state.fail_get_instruments.swap(false, Ordering::SeqCst) {
+                return Json(json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "result": load_json("http_get_instrument_routed_spot.json"),
-                    "usOut": 1_765_297_564_479_750_u64,
-                    "testnet": true
-                })
-            } else {
-                let mut future = load_json("http_get_instrument.json");
-                future["id"] = json!(id);
-                future
-            };
-
-            if let Some(name) = name
-                && let Some(result) = data.get_mut("result")
-            {
-                result["instrument_name"] = json!(name);
+                    "error": {"code": 10001, "message": "probe_reload_failed"}
+                }))
+                .into_response();
             }
 
-            Json(data).into_response()
+            handle_get_instruments(id, params).await
         }
-        "private/get_account_summaries" => {
-            let mut data = load_json("http_get_account_summaries.json");
-            data["id"] = json!(id);
-            Json(data).into_response()
-        }
+        "public/get_instrument" => handle_get_instrument(&state, id, params).await,
+        "private/get_account_summaries" => account_summary_response(&state, id),
         "private/get_order_state"
         | "private/get_open_orders"
         | "private/get_open_orders_by_instrument"
         | "private/get_order_history_by_instrument"
         | "private/get_order_history_by_currency" => {
+            if method == "private/get_open_orders" {
+                await_response_gate(&state.open_orders_response_gate).await;
+            }
+
             state
                 .order_lookup_requests
                 .lock()
@@ -236,6 +264,8 @@ async fn handle_jsonrpc_request(
             (status, Json(response)).into_response()
         }
         "private/get_positions" => {
+            await_response_gate(&state.positions_response_gate).await;
+
             let mut data = if let Some(result) = state.positions_result.lock().await.clone() {
                 json!({"jsonrpc": "2.0", "result": result})
             } else {
@@ -260,6 +290,71 @@ async fn handle_jsonrpc_request(
         }))
         .into_response(),
     }
+}
+
+async fn await_response_gate(gate: &ResponseGate) {
+    let gate = gate.lock().await.take();
+    if let Some(gate) = gate {
+        let _ = gate.await;
+    }
+}
+
+fn account_summary_response(state: &TestServerState, id: u64) -> Response {
+    let mut data = if state.fail_account_snapshot.swap(false, Ordering::SeqCst) {
+        json!({
+            "jsonrpc": "2.0",
+            "error": {"code": 10001, "message": "probe_account_snapshot_failed"}
+        })
+    } else {
+        load_json("http_get_account_summaries.json")
+    };
+
+    data["id"] = json!(id);
+    Json(data).into_response()
+}
+
+async fn handle_get_instrument(
+    state: &TestServerState,
+    id: u64,
+    params: Option<Value>,
+) -> Response {
+    state.instrument_requests.fetch_add(1, Ordering::Relaxed);
+    let permits = state.instrument_response_permits.lock().await.clone();
+    if let Some(permits) = permits {
+        permits.acquire().await.unwrap().forget();
+    }
+
+    let name = params
+        .as_ref()
+        .and_then(|value| value.get("instrument_name"))
+        .and_then(Value::as_str);
+
+    let mut data = if name == Some("BTC_USDC") {
+        let mut spot = load_json("http_get_instrument_routed_spot.json");
+        if let Some(tick) = state.spot_tick_size.lock().await.clone() {
+            spot["tick_size"] = tick;
+        }
+
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": spot,
+            "usOut": 1_765_297_564_479_750_u64,
+            "testnet": true
+        })
+    } else {
+        let mut future = load_json("http_get_instrument.json");
+        future["id"] = json!(id);
+        future
+    };
+
+    if let Some(name) = name
+        && let Some(result) = data.get_mut("result")
+    {
+        result["instrument_name"] = json!(name);
+    }
+
+    Json(data).into_response()
 }
 
 async fn handle_get_instruments(id: u64, params: Option<Value>) -> Response {
@@ -316,6 +411,18 @@ async fn handle_get_instruments(id: u64, params: Option<Value>) -> Response {
 }
 
 async fn handle_ws_upgrade(ws: WebSocketUpgrade, State(state): State<TestServerState>) -> Response {
+    state.ws_upgrade_attempts.fetch_add(1, Ordering::SeqCst);
+
+    if state.hold_ws_upgrades.load(Ordering::SeqCst) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+
+        while state.hold_ws_upgrades.load(Ordering::SeqCst)
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
@@ -325,8 +432,22 @@ async fn handle_socket(mut socket: WebSocket, state: TestServerState) {
         *count += 1;
     }
 
-    while let Some(message) = socket.recv().await {
-        let Ok(message) = message else { break };
+    loop {
+        if state.disconnect_trigger.load(Ordering::Relaxed) {
+            let _ = socket.send(Message::Close(None)).await;
+            break;
+        }
+
+        let message = match tokio::time::timeout(
+            Duration::from_millis(50),
+            recv_after_notification(&mut socket, &state),
+        )
+        .await
+        {
+            Ok(Some(Ok(message))) => message,
+            Ok(Some(Err(_)) | None) => break,
+            Err(_) => continue,
+        };
 
         if state.disconnect_trigger.load(Ordering::Relaxed) {
             let _ = socket.send(Message::Close(None)).await;
@@ -348,6 +469,33 @@ async fn handle_socket(mut socket: WebSocket, state: TestServerState) {
                 match method {
                     Some(DeribitWsMethod::PublicAuth) => {
                         state.auth_request_count.fetch_add(1, Ordering::Relaxed);
+                        await_response_gate(&state.auth_response_gate).await;
+
+                        if state
+                            .authentication_rejections
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                                remaining.checked_sub(1)
+                            })
+                            .is_ok()
+                        {
+                            let response = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": 13004, "message": "invalid_credentials"},
+                                "testnet": true,
+                            });
+
+                            if socket
+                                .send(Message::Text(response.to_string().into()))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+
+                            continue;
+                        }
+
                         state.authenticated.store(true, Ordering::Relaxed);
 
                         let scope = payload
@@ -408,12 +556,14 @@ async fn handle_socket(mut socket: WebSocket, state: TestServerState) {
                             let response = json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
-                                "result": subscribed_channels,
+                                "result": state.subscription_acknowledgments(subscribed_channels),
                                 "testnet": true,
                                 "usIn": 1_699_999_999_000_000_u64,
                                 "usOut": 1_699_999_999_001_000_u64,
                                 "usDiff": 1000
                             });
+
+                            await_response_gate(&state.subscription_response_gate).await;
 
                             if socket
                                 .send(Message::Text(response.to_string().into()))
@@ -498,7 +648,13 @@ async fn handle_socket(mut socket: WebSocket, state: TestServerState) {
                             .await
                             .push(text.to_string());
                         let response_kind = state.command_responses.lock().await.submit;
-                        let result = order_response_result(&payload);
+
+                        let result = if state.fill_market_orders.load(Ordering::Relaxed) {
+                            market_fill_response(&payload)
+                        } else {
+                            order_response_result(&payload)
+                        };
+
                         if !send_command_response(&mut socket, id, response_kind, &result).await {
                             break;
                         }
@@ -545,6 +701,22 @@ async fn handle_socket(mut socket: WebSocket, state: TestServerState) {
 
     let mut count = state.connection_count.lock().await;
     *count = count.saturating_sub(1);
+}
+
+async fn recv_after_notification(
+    socket: &mut WebSocket,
+    state: &TestServerState,
+) -> Option<Result<Message, axum::Error>> {
+    let notification = state.notification.lock().await.take();
+    if let Some(notification) = notification
+        && let Err(e) = socket
+            .send(Message::Text(notification.to_string().into()))
+            .await
+    {
+        return Some(Err(e));
+    }
+
+    socket.recv().await
 }
 
 async fn send_command_response(
@@ -611,6 +783,53 @@ fn order_response_result(request: &Value) -> Value {
     })
 }
 
+fn market_fill_response(request: &Value) -> Value {
+    let params = &request["params"];
+    let reduce_only = params["reduce_only"] == true;
+    let (direction, price, order_id, trade_id, trade_seq) = if reduce_only {
+        ("sell", 50_010, "BTC-SHUTDOWN-CLOSE", "SHUTDOWN-CLOSE", 2)
+    } else {
+        ("buy", 50_000, "BTC-SHUTDOWN-OPEN", "SHUTDOWN-OPEN", 1)
+    };
+
+    let timestamp = now_millis();
+    let mut order = order_message_result(request, CommandOrderState::Open);
+    order["order_id"] = json!(order_id);
+    order["order_state"] = json!("filled");
+    order["order_type"] = json!("market");
+    order["post_only"] = json!(false);
+    order["direction"] = json!(direction);
+    order["price"] = json!(price);
+    order["average_price"] = json!(price);
+    order["filled_amount"] = params["amount"].clone();
+    order["reduce_only"] = json!(reduce_only);
+    order["last_update_timestamp"] = json!(timestamp);
+
+    json!({
+        "order": order,
+        "trades": [{
+            "trade_id": trade_id,
+            "order_id": order_id,
+            "instrument_name": params["instrument_name"],
+            "direction": direction,
+            "price": price,
+            "amount": params["amount"],
+            "fee": 0,
+            "fee_currency": "BTC",
+            "timestamp": timestamp,
+            "trade_seq": trade_seq,
+            "liquidity": "T",
+            "order_type": "market",
+            "index_price": price,
+            "mark_price": price,
+            "tick_direction": 0,
+            "state": "filled",
+            "label": params["label"],
+            "reduce_only": reduce_only
+        }]
+    })
+}
+
 fn order_message_result(request: &Value, order_state: CommandOrderState) -> Value {
     let params = request.get("params").unwrap_or(&Value::Null);
     let label = params
@@ -670,12 +889,15 @@ async fn user_trades_response(
                 .and_then(|value| value.get("instrument_name"))
                 .and_then(|value| value.as_str())
                 .unwrap_or("");
-            trades.retain(|trade| {
-                trade
-                    .get("instrument_name")
-                    .and_then(|value| value.as_str())
-                    == Some(instrument_name)
-            });
+
+            if !state.unfiltered_instrument_trades.load(Ordering::Relaxed) {
+                trades.retain(|trade| {
+                    trade
+                        .get("instrument_name")
+                        .and_then(|value| value.as_str())
+                        == Some(instrument_name)
+                });
+            }
         } else if let Some(currency) = params
             .as_ref()
             .and_then(|value| value.get("currency"))
@@ -714,7 +936,6 @@ async fn start_test_server()
     let addr = listener.local_addr()?;
     let state = TestServerState::default();
     let router = create_test_router(state.clone());
-
     tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
@@ -748,7 +969,7 @@ fn create_test_exec_config(addr: SocketAddr) -> DeribitExecutionClientConfig {
         retry_delay_initial_ms: 100,
         retry_delay_max_ms: 1000,
         proxy_url: None,
-        transport_backend: Default::default(),
+        transport_backend: TransportBackend::default(),
         ..Default::default()
     }
 }
@@ -896,34 +1117,761 @@ async fn test_exec_client_connect_disconnect() {
     assert!(registry.handle(*DERIBIT_CLIENT_ID, endpoint).is_none());
 }
 
-#[rstest]
-#[tokio::test]
-async fn test_exec_client_connect_emits_account_state() {
-    let (addr, state) = start_test_server().await.unwrap();
-    let (mut client, mut rx, cache) = create_test_execution_client(addr);
-    add_test_account_to_cache(&cache, AccountId::from("DERIBIT-001"));
+const SHUTDOWN_INSTRUMENT: &str = "BTC-PERPETUAL.DERIBIT";
+const SHUTDOWN_ENDPOINT: &str = "deribit-user-streams";
+const SHUTDOWN_OPEN: &str = "O-SHUTDOWN-OPEN";
+const SHUTDOWN_CLOSE: &str = "O-SHUTDOWN-CLOSE";
 
+#[derive(Debug)]
+struct CloseDuringReauthentication {
+    core: StrategyCore,
+    node: LiveNodeHandle,
+    auth_response_gate: ResponseGate,
+    auth_gate: Option<tokio::sync::oneshot::Receiver<()>>,
+    late_authentication: Option<LateAuthentication>,
+    reconnecting: bool,
+}
+
+#[derive(Debug)]
+struct LateAuthentication {
+    release: tokio::sync::oneshot::Sender<()>,
+    queued: std::sync::mpsc::Receiver<()>,
+    observe: Option<std::sync::mpsc::SyncSender<()>>,
+    observed: Arc<AtomicBool>,
+}
+
+#[derive(Debug)]
+struct ReauthenticationEvents {
+    runner: Arc<dyn TimeEventSender>,
+    queued: std::sync::mpsc::SyncSender<()>,
+}
+
+impl TimeEventSender for ReauthenticationEvents {
+    fn send(&self, message: TimeEventMessage) {
+        let auth_ready = message.event().name == Ustr::from("deribit-order-authenticated");
+        self.runner.send(message);
+
+        if auth_ready {
+            self.queued.try_send(()).unwrap();
+        }
+    }
+}
+
+impl CloseDuringReauthentication {
+    fn submit_market_order(&mut self, side: OrderSide, reduce_only: bool) -> anyhow::Result<()> {
+        let label = if reduce_only {
+            SHUTDOWN_CLOSE
+        } else {
+            SHUTDOWN_OPEN
+        };
+
+        let order = OrderTestBuilder::new(OrderType::Market)
+            .trader_id(TraderId::from("TESTER-001"))
+            .strategy_id(StrategyId::from("CLOSE-001"))
+            .client_order_id(ClientOrderId::from(label))
+            .instrument_id(InstrumentId::from(SHUTDOWN_INSTRUMENT))
+            .side(side)
+            .quantity(Quantity::from("10"))
+            .reduce_only(reduce_only)
+            .build();
+        self.submit_order(order, None, Some(*DERIBIT_CLIENT_ID), None)
+    }
+}
+
+impl DataActor for CloseDuringReauthentication {
+    fn on_start(&mut self) -> anyhow::Result<()> {
+        *self.auth_response_gate.try_lock().unwrap() = self.auth_gate.take();
+
+        if let Some(queued) = self
+            .late_authentication
+            .as_mut()
+            .and_then(|late| late.observe.take())
+        {
+            replace_time_event_sender(Arc::new(ReauthenticationEvents {
+                runner: get_time_event_sender(),
+                queued,
+            }));
+        }
+
+        self.subscribe_socket_state(Some(*DERIBIT_CLIENT_ID), Some(SHUTDOWN_ENDPOINT), None);
+        self.submit_market_order(OrderSide::Buy, false)
+    }
+
+    fn on_socket_state(&mut self, event: &SocketStateChanged) -> anyhow::Result<()> {
+        match event.state {
+            SocketState::Disconnected => self.reconnecting = true,
+            SocketState::Connected if self.reconnecting => self.node.stop(),
+            SocketState::Connected => {}
+        }
+
+        Ok(())
+    }
+
+    fn on_stop(&mut self) -> anyhow::Result<()> {
+        if let Some(late) = self.late_authentication.take() {
+            // A managed exit reaches this stop hook after grace expires and before disconnect
+            late.release.send(()).unwrap();
+            late.queued.recv_timeout(Duration::from_secs(3))?;
+            late.observed.store(true, Ordering::Release);
+            Ok(())
+        } else {
+            self.submit_market_order(OrderSide::Sell, true)
+        }
+    }
+}
+
+nautilus_strategy!(CloseDuringReauthentication, {
+    fn on_order_filled(&mut self, event: &OrderFilled) {
+        if event.client_order_id == ClientOrderId::from(SHUTDOWN_OPEN) {
+            self.reconnect_socket(*DERIBIT_CLIENT_ID, SHUTDOWN_ENDPOINT)
+                .unwrap();
+        }
+    }
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShutdownAuthentication {
+    Succeeded,
+    Retried,
+    Rejected,
+    Expired,
+}
+
+#[rstest]
+#[case::auth_succeeds(ShutdownAuthentication::Succeeded, 1)]
+#[case::auth_retry_succeeds(ShutdownAuthentication::Retried, 3)]
+#[case::auth_rejected(ShutdownAuthentication::Rejected, 8)]
+#[case::grace_expires(ShutdownAuthentication::Expired, 1)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_shutdown_close_during_reauthentication(
+    #[case] authentication: ShutdownAuthentication,
+    #[case] grace_secs: u64,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    state.fill_market_orders.store(true, Ordering::Relaxed);
+    let (release_auth, auth_gate) = tokio::sync::oneshot::channel();
+    let observed_late_authentication = Arc::new(AtomicBool::new(false));
+
+    let (release_auth, late_authentication) = if authentication == ShutdownAuthentication::Expired {
+        let (observe, queued) = std::sync::mpsc::sync_channel(1);
+
+        (
+            None,
+            Some(LateAuthentication {
+                release: release_auth,
+                queued,
+                observe: Some(observe),
+                observed: Arc::clone(&observed_late_authentication),
+            }),
+        )
+    } else {
+        (Some(release_auth), None)
+    };
+
+    let mut node = LiveNodeBuilder::new(TraderId::from("TESTER-001"), Environment::Live)
+        .unwrap()
+        .with_delay_post_stop_secs(grace_secs)
+        .with_risk_engine_config(LiveRiskEngineConfig {
+            bypass: true,
+            ..Default::default()
+        })
+        .with_exec_engine_config(LiveExecutionEngineConfig {
+            reconciliation: false,
+            ..Default::default()
+        })
+        .add_exec_client(
+            None,
+            Box::new(DeribitExecutionClientFactory::new()),
+            Box::new(create_test_exec_config(addr)),
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+
+    node.add_strategy(CloseDuringReauthentication {
+        core: StrategyCore::new(StrategyConfig {
+            strategy_id: Some(StrategyId::from("CLOSE-001")),
+            oms_type: Some(OmsType::Netting),
+            manage_stop: late_authentication.is_some(),
+            ..Default::default()
+        }),
+        node: node.handle(),
+        auth_response_gate: Arc::clone(&state.auth_response_gate),
+        auth_gate: Some(auth_gate),
+        late_authentication,
+        reconnecting: false,
+    })
+    .unwrap();
+
+    let cache = node.kernel().cache.clone();
+    let instrument_id = InstrumentId::from(SHUTDOWN_INSTRUMENT);
+
+    let auth_response = async {
+        wait_until_async(
+            || async {
+                state.auth_request_count.load(Ordering::Relaxed) == 2
+                    && cache
+                        .borrow()
+                        .orders_refs(
+                            None,
+                            Some(&instrument_id),
+                            None,
+                            None,
+                            Some(OrderSide::Sell),
+                        )
+                        .iter()
+                        .any(|order| order.status() != OrderStatus::Initialized)
+            },
+            Duration::from_secs(5),
+        )
+        .await;
+
+        assert_eq!(state.command_request_count.load(Ordering::Relaxed), 1);
+        let cache = cache.borrow();
+        let positions = cache.positions_open_refs(None, Some(&instrument_id), None, None, None);
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].quantity, Quantity::from("10"));
+
+        let rejections = match authentication {
+            ShutdownAuthentication::Retried => 1,
+            ShutdownAuthentication::Rejected => 3,
+            _ => 0,
+        };
+
+        state
+            .authentication_rejections
+            .store(rejections, Ordering::Relaxed);
+
+        if let Some(release) = release_auth {
+            release.send(()).unwrap();
+        }
+    };
+
+    let (shutdown, ()) = tokio::join!(node.run_with_mode(NodeRunMode::Hosted), auth_response);
+
+    let requests = state.command_requests.lock().await;
+    let cache = cache.borrow();
+    let closes = cache.orders_refs(
+        None,
+        Some(&instrument_id),
+        None,
+        None,
+        Some(OrderSide::Sell),
+    );
+    assert_eq!(closes.len(), 1);
+    let order = &closes[0];
+    let close_id = order.client_order_id();
+    let positions_open = cache.positions_open_refs(None, Some(&instrument_id), None, None, None);
+
+    let expected_auth_requests = match authentication {
+        ShutdownAuthentication::Succeeded | ShutdownAuthentication::Expired => 2,
+        ShutdownAuthentication::Retried => 3,
+        ShutdownAuthentication::Rejected => 4,
+    };
+
+    assert_eq!(
+        observed_late_authentication.load(Ordering::Acquire),
+        authentication == ShutdownAuthentication::Expired
+    );
+    assert_eq!(
+        state.auth_request_count.load(Ordering::Relaxed),
+        expected_auth_requests
+    );
+
+    match authentication {
+        ShutdownAuthentication::Succeeded | ShutdownAuthentication::Retried => {
+            shutdown.unwrap();
+
+            let OrderEventAny::Filled(fill) = order.last_event() else {
+                panic!("expected fill, was {:?}", order.last_event());
+            };
+
+            assert_eq!(order.status(), OrderStatus::Filled);
+            assert_eq!(order.filled_qty(), Quantity::from("10"));
+            assert_eq!(
+                fill.venue_order_id,
+                VenueOrderId::from("BTC-SHUTDOWN-CLOSE")
+            );
+            assert_eq!(fill.trade_id, TradeId::from("SHUTDOWN-CLOSE"));
+            assert_eq!(fill.last_qty, Quantity::from("10"));
+            assert_eq!(fill.last_px, Price::from("50010.0"));
+            assert_eq!(positions_open.len(), 0);
+            let positions_closed =
+                cache.positions_closed_refs(None, Some(&instrument_id), None, None, None);
+            assert_eq!(positions_closed.len(), 1);
+            assert_eq!(positions_closed[0].closing_order_id, Some(close_id));
+            assert_eq!(positions_closed[0].quantity, Quantity::zero(0));
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1]["method"], "private/sell");
+            assert_eq!(requests[1]["params"]["label"], SHUTDOWN_CLOSE);
+            assert_eq!(requests[1]["params"]["reduce_only"], true);
+            assert_eq!(requests[1]["params"]["amount"], 10);
+            assert_eq!(requests[1]["params"]["instrument_name"], "BTC-PERPETUAL");
+        }
+        ShutdownAuthentication::Rejected | ShutdownAuthentication::Expired => {
+            let OrderEventAny::Rejected(rejection) = order.last_event() else {
+                panic!("expected rejection, was {:?}", order.last_event());
+            };
+
+            let reason = if authentication == ShutdownAuthentication::Expired {
+                let e = shutdown.unwrap_err();
+                assert!(
+                    e.to_string()
+                        .contains("Submission recovery incomplete at shutdown")
+                );
+                assert!(e.to_string().contains(close_id.as_str()));
+                assert!(
+                    e.to_string()
+                        .contains("strategy CLOSE-001 did not stop before the shutdown deadline")
+                );
+                "canceled before transmission"
+            } else {
+                shutdown.unwrap();
+                "not authenticated"
+            };
+
+            assert_eq!(rejection.reason.as_str(), reason);
+            assert_eq!(order.status(), OrderStatus::Rejected);
+            assert_eq!(order.filled_qty(), Quantity::zero(0));
+            assert_eq!(positions_open.len(), 1);
+            assert_eq!(positions_open[0].side, PositionSide::Long);
+            assert_eq!(positions_open[0].quantity, Quantity::from("10"));
+            assert_eq!(requests.len(), 1);
+        }
+    }
+}
+
+#[rstest]
+#[case::all_topics(false)]
+#[case::missing_portfolio(true)]
+#[tokio::test]
+async fn test_exec_connect_waits_for_replacement_socket(#[case] omit_portfolio_ack: bool) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    assert!(!client.is_connected());
     client.connect().await.unwrap();
+    assert!(client.is_connected());
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 1 },
+        Duration::from_secs(10),
+    )
+    .await;
+    let attempts_after_connect = state.ws_upgrade_attempts.load(Ordering::SeqCst);
+
+    state.hold_ws_upgrades.store(true, Ordering::SeqCst);
+    state.disconnect_trigger.store(true, Ordering::SeqCst);
+    wait_until_async(
+        || async {
+            *state.connection_count.lock().await == 0
+                && state.ws_upgrade_attempts.load(Ordering::SeqCst) == attempts_after_connect + 1
+        },
+        Duration::from_secs(15),
+    )
+    .await;
+
+    assert!(!client.is_connected());
+
+    let initial_subscriptions = state.subscriptions.lock().await.len();
+    let (release_auth, auth_gate) = tokio::sync::oneshot::channel();
+    let (release_subscription, subscription_gate) = tokio::sync::oneshot::channel();
+    *state.auth_response_gate.lock().await = Some(auth_gate);
+    *state.subscription_response_gate.lock().await = Some(subscription_gate);
+    state
+        .omit_portfolio_ack
+        .store(omit_portfolio_ack, Ordering::Relaxed);
+
+    {
+        let mut connect_again = std::pin::pin!(client.connect());
+        assert!(futures_util::poll!(connect_again.as_mut()).is_pending());
+        state.disconnect_trigger.store(false, Ordering::SeqCst);
+        state.hold_ws_upgrades.store(false, Ordering::SeqCst);
+
+        tokio::select! {
+            biased;
+            result = connect_again.as_mut() => panic!("connect returned before authentication: {result:?}"),
+            () = wait_until_async(
+                || async { state.auth_request_count.load(Ordering::Relaxed) == 2 },
+                Duration::from_secs(10),
+            ) => {},
+        }
+        assert!(
+            futures_util::poll!(connect_again.as_mut()).is_pending(),
+            "connect returned before authentication"
+        );
+        release_auth.send(()).unwrap();
+
+        tokio::select! {
+            biased;
+            result = connect_again.as_mut() => panic!("connect returned before private subscriptions: {result:?}"),
+            () = wait_until_async(
+                || async { state.subscriptions.lock().await.len() == initial_subscriptions + 3 },
+                Duration::from_secs(5),
+            ) => {},
+        }
+        assert!(
+            futures_util::poll!(connect_again.as_mut()).is_pending(),
+            "connect returned before private subscription acknowledgments"
+        );
+        release_subscription.send(()).unwrap();
+
+        let result = tokio::time::timeout(Duration::from_secs(15), connect_again)
+            .await
+            .expect("repeated connect exceeded its deadline");
+
+        if omit_portfolio_ack {
+            assert!(matches!(
+                result.unwrap_err().downcast_ref::<DeribitWsError>(),
+                Some(DeribitWsError::Timeout(reason)) if reason == "WebSocket session did not become ready"
+            ));
+        } else {
+            result.unwrap();
+        }
+    }
 
     wait_until_async(
-        || async { state.authenticated.load(Ordering::Relaxed) },
+        || async { *state.connection_count.lock().await == 1 },
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(
+        state.ws_upgrade_attempts.load(Ordering::SeqCst),
+        attempts_after_connect + 1
+    );
+    assert_eq!(client.is_connected(), !omit_portfolio_ack);
+    client.disconnect().await.unwrap();
+    assert!(!client.is_connected());
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 0 },
+        Duration::from_secs(10),
+    )
+    .await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_exec_stop_reset_reloads_instruments() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+    let after_first = state.get_instruments_count.load(Ordering::SeqCst);
+    assert!(
+        after_first >= 1,
+        "first connect did not request instruments"
+    );
+
+    client.stop().unwrap();
+    client.reset().unwrap();
+    cache.borrow_mut().reset();
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let after_second = state.get_instruments_count.load(Ordering::SeqCst);
+    assert!(
+        after_second > after_first,
+        "stopped client did not reload instruments, was {after_first} then {after_second}"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_exec_reset_without_stop_reloads_instruments() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 1 },
+        Duration::from_secs(10),
+    )
+    .await;
+    let after_first = state.get_instruments_count.load(Ordering::SeqCst);
+    let attempts_after_connect = state.ws_upgrade_attempts.load(Ordering::SeqCst);
+    assert!(
+        after_first >= 1,
+        "first connect did not request instruments, was {after_first}"
+    );
+
+    client.reset().unwrap();
+    cache.borrow_mut().reset();
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let after_second = state.get_instruments_count.load(Ordering::SeqCst);
+    assert!(
+        after_second > after_first,
+        "reset without stop did not reload instruments, was {after_first} then {after_second}"
+    );
+    assert_eq!(
+        state.ws_upgrade_attempts.load(Ordering::SeqCst),
+        attempts_after_connect
+    );
+    assert_eq!(*state.connection_count.lock().await, 1);
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_exec_reset_reload_failure_retries() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 1 },
+        Duration::from_secs(10),
+    )
+    .await;
+    let attempts_after_connect = state.ws_upgrade_attempts.load(Ordering::SeqCst);
+
+    state.fail_get_instruments.store(true, Ordering::SeqCst);
+    client.reset().unwrap();
+    cache.borrow_mut().reset();
+    add_test_account_to_cache(&cache, client.account_id());
+    let failed = client.connect().await;
+    assert!(failed.is_err(), "reload failure was {failed:?}");
+    assert!(client.is_connected());
+    assert_eq!(
+        state.ws_upgrade_attempts.load(Ordering::SeqCst),
+        attempts_after_connect
+    );
+
+    send_trade_notification(&state, &[valid_btc_trade()]).await;
+
+    let event = recv_until(&mut rx, |event| {
+        matches!(event, ExecutionEvent::Report(ExecutionReport::Fill(_)))
+    })
+    .await;
+
+    let ExecutionEvent::Report(ExecutionReport::Fill(fill)) = event else {
+        unreachable!();
+    };
+
+    assert_eq!(fill.account_id, client.account_id());
+    assert_valid_fill(&fill);
+
+    let after_failure = state.get_instruments_count.load(Ordering::SeqCst);
+    client.connect().await.unwrap();
+    assert!(
+        state.get_instruments_count.load(Ordering::SeqCst) > after_failure,
+        "retry after a failed reload did not request instruments"
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_exec_reload_refreshes_cached_explicit_instrument() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut order = reconciliation_order("SPOT-OPEN", "BTC_USDC", "open", now_millis());
+    order["price"] = json!("50000.123");
+    set_open_orders(&state, &[order]).await;
+    let mut config = create_test_exec_config(addr);
+    config.load_ids = Some(vec![InstrumentId::from("BTC_USDC.DERIBIT")]);
+    let (mut client, mut rx, cache) = create_test_execution_client_with_config(config);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+    let initial_requests = state.instrument_requests.load(Ordering::SeqCst);
+
+    *state.spot_tick_size.lock().await = Some(json!(0.001));
+    client.reset().unwrap();
+    client.connect().await.unwrap();
+
+    let orders = client
+        .generate_order_status_reports(&order_reports_command(true))
+        .await
+        .unwrap();
+    send_trade_notification(&state, &[spot_trade()]).await;
+
+    let event = recv_until(&mut rx, |event| {
+        matches!(event, ExecutionEvent::Report(ExecutionReport::Fill(_)))
+    })
+    .await;
+
+    let ExecutionEvent::Report(ExecutionReport::Fill(fill)) = event else {
+        unreachable!();
+    };
+
+    assert_eq!(initial_requests, 1);
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].price, Some(Price::from("50000.123")));
+    assert_eq!(fill.trade_id, TradeId::from("SPOT-VALID"));
+    assert_eq!(fill.last_px, Price::from("50000.123"));
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_exec_disconnect_keeps_instrument_fetch_skip() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+    let after_first = state.get_instruments_count.load(Ordering::SeqCst);
+
+    client.disconnect().await.unwrap();
+    client.connect().await.unwrap();
+
+    assert_eq!(
+        state.get_instruments_count.load(Ordering::SeqCst),
+        after_first
+    );
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[case::started(false)]
+#[case::stopped(true)]
+#[tokio::test]
+async fn test_exec_dispose_closes_socket(#[case] stop_before_connect: bool) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    if stop_before_connect {
+        client.stop().unwrap();
+    }
+
+    client.connect().await.unwrap();
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 1 },
         Duration::from_secs(10),
     )
     .await;
 
-    let mut found_account_state = false;
+    client.dispose().unwrap();
 
-    while let Ok(event) = rx.try_recv() {
-        if matches!(event, ExecutionEvent::Account(_)) {
-            found_account_state = true;
-            break;
-        }
+    assert!(!client.is_connected());
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 0 },
+        Duration::from_secs(2),
+    )
+    .await;
+}
+
+#[rstest]
+#[case::initial(false)]
+#[case::repeated(true)]
+#[tokio::test]
+async fn test_exec_connect_waits_for_account_registration(#[case] repeated: bool) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    let account_id = client.account_id();
+    if repeated {
+        add_test_account_to_cache(&cache, account_id);
+        client.connect().await.unwrap();
+        cache.borrow_mut().reset();
+
+        while rx.try_recv().is_ok() {}
     }
 
-    assert!(
-        found_account_state,
-        "Expected AccountState event during connect"
+    let account_state = {
+        let mut connect = std::pin::pin!(client.connect());
+        let event = tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned before account registration: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(5), rx.recv()) => event.unwrap().unwrap(),
+        };
+
+        let ExecutionEvent::Account(account_state) = event else {
+            panic!("expected account state, received {event:?}");
+        };
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), connect.as_mut())
+                .await
+                .is_err(),
+            "connect must wait while the account cache is empty"
+        );
+
+        let account = AccountAny::Margin(MarginAccount::new(account_state.clone(), true));
+        cache.borrow_mut().add_account(account).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), connect)
+            .await
+            .unwrap()
+            .unwrap();
+        account_state
+    };
+
+    assert_eq!(account_state.account_id, account_id);
+    assert!(state.authenticated.load(Ordering::Relaxed));
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 1);
+    assert!(client.is_connected());
+
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[case::initial(false)]
+#[case::after_reset(true)]
+#[tokio::test]
+async fn test_exec_registration_timeout_allows_retry(#[case] after_reset: bool) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    let account_id = client.account_id();
+    if after_reset {
+        add_test_account_to_cache(&cache, account_id);
+        client.connect().await.unwrap();
+        client.reset().unwrap();
+        cache.borrow_mut().reset();
+
+        while rx.try_recv().is_ok() {}
+    }
+
+    let instruments_before = state.get_instruments_count.load(Ordering::SeqCst);
+
+    let (error, account_state) = {
+        let mut connect = std::pin::pin!(client.connect());
+        let event = tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned before account registration: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(5), rx.recv()) => event.unwrap().unwrap(),
+        };
+
+        let ExecutionEvent::Account(account_state) = event else {
+            panic!("expected account state, received {event:?}");
+        };
+
+        tokio::time::pause();
+        let result = tokio::time::timeout(Duration::from_secs(15), connect).await;
+        tokio::time::resume();
+        (result.unwrap().unwrap_err(), account_state)
+    };
+
+    assert_eq!(
+        error.to_string(),
+        format!("timed out waiting for Deribit account {account_id} in cache")
     );
+    assert_eq!(client.is_connected(), after_reset);
+    assert_eq!(
+        state.ws_upgrade_attempts.load(Ordering::SeqCst),
+        usize::from(after_reset)
+    );
+
+    if after_reset {
+        assert_eq!(
+            state.get_instruments_count.load(Ordering::SeqCst),
+            instruments_before
+        );
+    }
+
+    cache
+        .borrow_mut()
+        .add_account(AccountAny::Margin(MarginAccount::new(account_state, true)))
+        .unwrap();
+    client.connect().await.unwrap();
+
+    assert!(client.is_connected());
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 1);
+
+    if after_reset {
+        assert_eq!(
+            state.get_instruments_count.load(Ordering::SeqCst),
+            instruments_before + 1
+        );
+    }
 
     client.disconnect().await.unwrap();
 }
@@ -939,6 +1887,12 @@ async fn test_exec_client_connect_emits_account_state() {
 #[case::venue_missing_result("missing_result", true, true, Some("neither result nor error"))]
 #[case::venue_uncached("uncached", true, true, Some("not found"))]
 #[case::venue_parse_failure("parse", true, true, Some("Unknown order direction"))]
+#[case::venue_classification_failure(
+    "classification",
+    true,
+    true,
+    Some("order_type 'trailing_stop'")
+)]
 #[case::venue_wrong_id("wrong_venue", true, true, Some("venue_order_id=DERIBIT-OTHER"))]
 #[case::venue_wrong_label("wrong_client", true, true, Some("client_order_id=Some(\"O-OTHER\")"))]
 #[case::venue_wrong_instrument(
@@ -952,9 +1906,15 @@ async fn test_exec_client_connect_emits_account_state() {
 #[case::client_unscoped("valid", false, false, None)]
 #[case::client_empty("empty", false, true, Some("inconclusive"))]
 #[case::client_uncached("uncached", false, true, Some("inconclusive"))]
-#[case::client_parse_failure("parse", false, true, Some("inconclusive"))]
+#[case::client_parse_failure("parse", false, true, Some("Unknown order direction"))]
 #[case::client_unscoped_uncached("uncached", false, false, Some("unresolved instrument"))]
-#[case::client_unscoped_parse_failure("parse", false, false, Some("inconclusive"))]
+#[case::client_unscoped_parse_failure("parse", false, false, Some("Unknown order direction"))]
+#[case::client_historical_classification_failure(
+    "history_classification",
+    false,
+    true,
+    Some("time_in_force 'future_tif'")
+)]
 #[case::client_auth_failure("auth", false, true, Some("13004"))]
 #[case::client_absence_error("absent", false, true, Some("10004"))]
 #[case::client_malformed("malformed", false, true, Some("JSON error"))]
@@ -970,6 +1930,7 @@ async fn test_generate_order_status_report(
     let (mut client, _rx, cache) = create_test_execution_client(addr);
     add_test_account_to_cache(&cache, AccountId::from("DERIBIT-001"));
     client.connect().await.unwrap();
+    state.order_lookup_requests.lock().await.clear();
 
     let client_order_id = ClientOrderId::from("O-LOOKUP-17");
     let venue_order_id = VenueOrderId::from("DERIBIT-ORDER-1");
@@ -981,7 +1942,7 @@ async fn test_generate_order_status_report(
         (false, false) => "private/get_open_orders",
     };
 
-    let method = if scenario == "closed" {
+    let method = if matches!(scenario, "closed" | "history_classification") {
         "private/get_order_history_by_instrument"
     } else {
         first_method
@@ -1022,7 +1983,7 @@ async fn test_generate_order_status_report(
     let expected_requests = if scenario == "unavailable" { 2 } else { 1 };
 
     if let Some(message) = error {
-        assert!(result.unwrap_err().to_string().contains(message));
+        assert!(format!("{:#}", result.unwrap_err()).contains(message));
     } else if scenario == "absent" {
         assert_eq!(result.unwrap(), None);
     } else {
@@ -1067,6 +2028,58 @@ async fn test_generate_order_status_report(
     }
 }
 
+#[rstest]
+#[case::unrelated_history("O-OTHER", None)]
+#[case::matching_history("O-LOOKUP-17", Some("time_in_force 'future_tif'"))]
+#[tokio::test]
+async fn test_order_lookup_by_client_id_filters_history(
+    #[case] history_label: &str,
+    #[case] error: Option<&str>,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut client = connect_scoped_client(addr, Some(btc_scope())).await;
+    let client_order_id = ClientOrderId::from("O-LOOKUP-17");
+    let mut history = order_lookup_response(
+        "history_classification",
+        false,
+        ClientOrderId::from(history_label),
+    );
+    history["result"][0]["order_id"] = json!("BTC-HISTORY-UNMAPPABLE");
+    let open = order_lookup_response("valid", false, client_order_id);
+    state.order_lookup_responses.lock().await.extend([
+        (
+            "private/get_open_orders_by_instrument".to_owned(),
+            (StatusCode::OK, open),
+        ),
+        (
+            "private/get_order_history_by_instrument".to_owned(),
+            (StatusCode::OK, history),
+        ),
+    ]);
+
+    let command = GenerateOrderStatusReport::new(
+        UUID4::new(),
+        UnixNanos::default(),
+        Some(test_instrument_id()),
+        Some(client_order_id),
+        None,
+        None,
+        None,
+    );
+
+    let result = client.generate_order_status_report(&command).await;
+    client.disconnect().await.unwrap();
+
+    if let Some(reason) = error {
+        assert!(format!("{:#}", result.unwrap_err()).contains(reason));
+    } else {
+        let report = result.unwrap().unwrap();
+        assert_eq!(report.client_order_id, Some(client_order_id));
+        assert_eq!(report.venue_order_id, VenueOrderId::from("DERIBIT-ORDER-1"));
+        assert_eq!(report.order_status, OrderStatus::Accepted);
+    }
+}
+
 fn order_lookup_response(scenario: &str, venue_id: bool, client_order_id: ClientOrderId) -> Value {
     let mut order = order_message_result(
         &json!({"params": {"label": client_order_id, "amount": 12, "price": 54321.5}}),
@@ -1076,6 +2089,11 @@ fn order_lookup_response(scenario: &str, venue_id: bool, client_order_id: Client
     match scenario {
         "uncached" => order["instrument_name"] = json!("BTC-UNKNOWN"),
         "parse" => order["direction"] = json!("invalid"),
+        "classification" => order["order_type"] = json!("trailing_stop"),
+        "history_classification" => {
+            order["order_state"] = json!("cancelled");
+            order["time_in_force"] = json!("future_tif");
+        }
         "wrong_venue" => order["order_id"] = json!("DERIBIT-OTHER"),
         "wrong_client" => order["label"] = json!("O-OTHER"),
         "missing_label" => order["label"] = Value::Null,
@@ -1145,6 +2163,7 @@ fn assert_report_pairs_match(
             let fields = report.as_object_mut().unwrap();
             fields.remove("report_id");
             fields.remove("ts_init");
+
             if fields.contains_key("position_side") {
                 let ts_last: UnixNanos =
                     serde_json::from_value(fields.remove("ts_last").unwrap()).unwrap();
@@ -1204,6 +2223,7 @@ async fn test_report_tasks_match_inline_fields() {
         None,
         None,
     );
+
     let fills = fill_command(Some(btc), None);
     let positions = position_reports_command(None);
 
@@ -1284,6 +2304,7 @@ async fn test_report_tasks_match_inline_errors() {
         None,
         None,
     );
+
     let inline_error = unconnected_client
         .generate_order_status_report(&missing_ids)
         .await
@@ -1320,6 +2341,7 @@ async fn test_report_tasks_match_inline_errors() {
         None,
         None,
     );
+
     let inline_absent = unconnected_client
         .generate_order_status_report(&absent)
         .await
@@ -1334,6 +2356,7 @@ async fn test_report_tasks_match_inline_errors() {
     assert_eq!(inline_absent, None);
     assert_eq!(worker_absent, None);
 
+    let mut client = connect_scoped_client(addr, None).await;
     let ts_ms = now_millis();
     set_open_orders(
         &state,
@@ -1345,7 +2368,6 @@ async fn test_report_tasks_match_inline_errors() {
         )],
     )
     .await;
-    let mut client = connect_scoped_client(addr, None).await;
     let bulk = order_reports_command(true);
     let inline_error = client
         .generate_order_status_reports(&bulk)
@@ -1735,6 +2757,127 @@ async fn test_local_submit_validation_failure_returns_error() {
 }
 
 #[rstest]
+#[case::inverse_option_quote(
+    DeribitProductType::Option,
+    "BTC-27DEC24-100000-C.DERIBIT",
+    true,
+    None,
+    "UNSUPPORTED_QUOTE_QUANTITY"
+)]
+#[case::inverse_perpetual_display(
+    DeribitProductType::Future,
+    "BTC-PERPETUAL.DERIBIT",
+    false,
+    Some("10"),
+    "VALIDATION_FAILED: Deribit does not support display_qty"
+)]
+#[tokio::test]
+async fn test_unsupported_submit_sizing_denies_before_sending(
+    #[case] product_type: DeribitProductType,
+    #[case] instrument_id: &str,
+    #[case] quote_qty: bool,
+    #[case] display_qty: Option<&str>,
+    #[case] reason: &str,
+    #[values(false, true)] batch: bool,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut config = create_test_exec_config(addr);
+    config.product_types = vec![product_type];
+    let (mut client, mut rx, cache) = create_test_execution_client_with_config(config);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let instrument_id = InstrumentId::from(instrument_id);
+
+    let order = |id, quote_qty, display_qty: Option<&str>| {
+        let mut builder = OrderTestBuilder::new(OrderType::Limit);
+        builder
+            .trader_id(test_trader_id())
+            .strategy_id(test_strategy_id())
+            .instrument_id(instrument_id)
+            .client_order_id(id)
+            .quantity(Quantity::from("20"))
+            .price(Price::from("0.04"))
+            .quote_quantity(quote_qty);
+
+        if let Some(qty) = display_qty {
+            builder.display_qty(Quantity::from(qty));
+        }
+
+        let order = builder.build();
+        cache
+            .borrow_mut()
+            .add_order(order.clone(), None, None, false)
+            .unwrap();
+        order
+    };
+
+    let invalid_id = ClientOrderId::from("invalid-sizing");
+    let invalid = order(invalid_id, quote_qty, display_qty);
+    let mut expected = Vec::new();
+
+    if batch {
+        let valid_id = ClientOrderId::from("valid-sizing");
+        let valid = order(valid_id, false, None);
+
+        let order_list = OrderList::new(
+            OrderListId::from("sizing-list"),
+            instrument_id,
+            test_strategy_id(),
+            vec![valid_id, invalid_id],
+            UnixNanos::default(),
+        );
+
+        client
+            .submit_order_list(SubmitOrderList::new(
+                test_trader_id(),
+                Some(*DERIBIT_CLIENT_ID),
+                test_strategy_id(),
+                order_list,
+                vec![valid.init_event().clone(), invalid.init_event().clone()],
+                None,
+                None,
+                None,
+                UUID4::new(),
+                UnixNanos::default(),
+                None,
+            ))
+            .unwrap();
+        expected.push((valid_id, Ustr::from("ORDER_LIST_DENIED: sizing-list")));
+    } else {
+        client.submit_order(submit_order_command(&invalid)).unwrap();
+    }
+
+    expected.push((invalid_id, Ustr::from(reason)));
+    let mut denials = Vec::with_capacity(expected.len());
+
+    for _ in &expected {
+        let event = recv_until(&mut rx, |event| matches!(event, ExecutionEvent::Order(_))).await;
+
+        let ExecutionEvent::Order(OrderEventAny::Denied(denied)) = event else {
+            panic!("Expected locally denied order, was {event:?}");
+        };
+
+        assert_eq!(denied.instrument_id, instrument_id);
+        denials.push((denied.client_order_id, denied.reason));
+    }
+
+    client.disconnect().await.unwrap();
+    wait_until_async(
+        || async { *state.connection_count.lock().await == 0 },
+        Duration::from_secs(5),
+    )
+    .await;
+
+    assert_eq!(denials, expected);
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|event| matches!(event, ExecutionEvent::Order(_)))
+    );
+    assert_eq!(state.command_request_count.load(Ordering::Relaxed), 0);
+}
+
+#[rstest]
 #[tokio::test]
 async fn test_submit_order_list_sends_all_valid_orders() {
     let (addr, state) = start_test_server().await.unwrap();
@@ -1773,6 +2916,7 @@ async fn test_submit_order_list_sends_all_valid_orders() {
         orders.iter().map(Order::client_order_id).collect(),
         UnixNanos::default(),
     );
+
     client
         .submit_order_list(SubmitOrderList::new(
             test_trader_id(),
@@ -1910,22 +3054,41 @@ async fn test_limit_submit_sends_time_in_force() {
 }
 
 #[rstest]
+#[case::inverse_native(DeribitProductType::Future, "BTC-PERPETUAL.DERIBIT", "10", false)]
+#[case::inverse_quote(DeribitProductType::Future, "BTC-PERPETUAL.DERIBIT", "10", true)]
+#[case::spot_native(DeribitProductType::Spot, "BTC_USDC.DERIBIT", "0.0042", false)]
 #[tokio::test]
-async fn test_limit_submit_sends_exact_number_tokens() {
+async fn test_limit_submit_sends_exact_number_tokens(
+    #[case] product_type: DeribitProductType,
+    #[case] instrument_id: &str,
+    #[case] amount: &str,
+    #[case] quote_qty: bool,
+) {
     let (addr, state) = start_test_server().await.unwrap();
     let request_count = state.command_request_count.clone();
     let command_request_texts = state.command_request_texts.clone();
-    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    let mut config = create_test_exec_config(addr);
+    config.product_types = vec![product_type];
+    let (mut client, _rx, cache) = create_test_execution_client_with_config(config);
     add_test_account_to_cache(&cache, AccountId::from("DERIBIT-001"));
     client.connect().await.unwrap();
 
+    let instrument_id = InstrumentId::from(instrument_id);
     let client_order_id = ClientOrderId::new("limit-submit-exact-test-001");
-    let order_any = add_sized_limit_order_to_cache(
-        &cache,
-        client_order_id,
-        Quantity::from("10"),
-        Price::from("65000.50"),
-    );
+    let order_any = OrderTestBuilder::new(OrderType::Limit)
+        .trader_id(test_trader_id())
+        .strategy_id(test_strategy_id())
+        .instrument_id(instrument_id)
+        .client_order_id(client_order_id)
+        .side(OrderSide::Buy)
+        .quantity(Quantity::from(amount))
+        .price(Price::from("65000.50"))
+        .quote_quantity(quote_qty)
+        .build();
+    cache
+        .borrow_mut()
+        .add_order(order_any.clone(), None, None, false)
+        .unwrap();
 
     client
         .submit_order(submit_order_command(&order_any))
@@ -1942,8 +3105,12 @@ async fn test_limit_submit_sends_exact_number_tokens() {
         "65000.5"
     };
 
+    assert_eq!(
+        request.params.instrument_name,
+        instrument_id.symbol.as_str()
+    );
     assert_eq!(request.params.label, client_order_id.as_str());
-    assert_eq!(request.params.amount.get(), "10");
+    assert_eq!(request.params.amount.get(), amount);
     assert_eq!(
         request.params.price.map(|price| price.get().to_string()),
         Some(expected_price.to_string())
@@ -2248,40 +3415,186 @@ async fn test_non_definitive_modify_failure_does_not_emit_modify_rejected(
 }
 
 #[rstest]
+#[case::price_only(11030, "other_reject", None, "51000.0", "20", "10")]
+#[case::amount_only(11030, "other_reject", Some("30"), "50000.0", "30", "20")]
+#[case::price_and_amount(11030, "other_reject", Some("30"), "51000.0", "30", "20")]
+#[case::other_refusal(
+    11030,
+    "other_reject order rejected",
+    Some("30"),
+    "51000.0",
+    "30",
+    "20"
+)]
+#[case::order_overlap(10003, "order_overlap", Some("30"), "51000.0", "30", "20")]
 #[tokio::test]
-async fn test_explicit_venue_modify_rejection_emits_modify_rejected() {
-    let (client, mut rx, cache, _request_count) =
-        connected_client_with_command_responses(CommandResponses {
-            modify: CommandResponse::VenueReject {
-                code: 10003,
-                message: "price_not_changed",
-            },
-            ..Default::default()
-        })
-        .await;
+async fn test_venue_modify_rejection_preserves_order_terms(
+    #[case] code: i64,
+    #[case] message: &'static str,
+    #[case] quantity: Option<&str>,
+    #[case] price: &str,
+    #[case] expected_amount: &str,
+    #[case] expected_leaves: &str,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    state.command_responses.lock().await.modify = CommandResponse::VenueReject { code, message };
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    let account_id = client.account_id();
+    add_test_account_to_cache(&cache, account_id);
+    client.connect().await.unwrap();
 
     let client_order_id = ClientOrderId::new("venue-modify-reject-test-001");
-    add_limit_order_to_cache(&cache, client_order_id, TimeInForce::Gtc);
+    let venue_order_id = VenueOrderId::from("DERIBIT-ORDER-1");
+    let order = add_sized_limit_order_to_cache(
+        &cache,
+        client_order_id,
+        Quantity::from("20"),
+        Price::from("50000.0"),
+    );
+    client.submit_order(submit_order_command(&order)).unwrap();
+    let next_order_event = |event: &ExecutionEvent| matches!(event, ExecutionEvent::Order(event) if event.client_order_id() == client_order_id);
 
-    client
-        .modify_order(modify_order_command(client_order_id))
+    let ExecutionEvent::Order(submitted @ OrderEventAny::Submitted(_)) =
+        recv_until(&mut rx, next_order_event).await
+    else {
+        panic!("Expected OrderSubmitted event");
+    };
+
+    let ExecutionEvent::Order(accepted @ OrderEventAny::Accepted(_)) =
+        recv_until(&mut rx, next_order_event).await
+    else {
+        panic!("Expected OrderAccepted event");
+    };
+
+    cache.borrow_mut().update_order(&submitted).unwrap();
+    cache.borrow_mut().update_order(&accepted).unwrap();
+
+    let command = ModifyOrder {
+        quantity: quantity.map(Quantity::from),
+        price: Some(Price::from(price)),
+        ..modify_order_command(client_order_id)
+    };
+
+    let mut pending = OrderPendingUpdateSpec::builder()
+        .trader_id(command.trader_id)
+        .strategy_id(command.strategy_id)
+        .instrument_id(command.instrument_id)
+        .client_order_id(client_order_id)
+        .venue_order_id(venue_order_id)
+        .account_id(account_id)
+        .build();
+    pending.causation_id = Some(command.command_id);
+    let pending_order = cache
+        .borrow_mut()
+        .update_order(&OrderEventAny::PendingUpdate(pending))
+        .unwrap();
+    assert_eq!(pending_order.status(), OrderStatus::PendingUpdate);
+
+    client.modify_order(command.clone()).unwrap();
+    let result = recv_until(&mut rx, next_order_event).await;
+
+    let ExecutionEvent::Order(OrderEventAny::ModifyRejected(event)) = result else {
+        panic!("Expected ModifyRejected event, was {result:?}");
+    };
+
+    let order = cache
+        .borrow_mut()
+        .update_order(&OrderEventAny::ModifyRejected(event))
         .unwrap();
 
-    match recv_until(&mut rx, |event| {
-        matches!(
-            event,
-            ExecutionEvent::Order(OrderEventAny::ModifyRejected(event))
-                if event.client_order_id == client_order_id
-        )
-    })
-    .await
     {
-        ExecutionEvent::Order(OrderEventAny::ModifyRejected(event)) => {
-            assert_eq!(event.client_order_id, client_order_id);
-            assert!(event.reason.contains("price_not_changed"));
-        }
-        other => panic!("Expected ModifyRejected event, was {other:?}"),
+        let texts = state.command_request_texts.lock().await;
+        assert_eq!(texts.len(), 2);
+        let request: RawEditRequest = serde_json::from_str(&texts[1]).unwrap();
+        assert_eq!(request.params.order_id, venue_order_id.as_str());
+        assert_eq!(request.params.amount.get(), expected_amount);
+        assert_eq!(request.params.price.get(), price);
     }
+
+    assert_eq!(event.causation_id, Some(command.command_id));
+    assert_eq!(event.trader_id, test_trader_id());
+    assert_eq!(event.strategy_id, test_strategy_id());
+    assert_eq!(event.instrument_id, test_instrument_id());
+    assert_eq!(event.client_order_id, client_order_id);
+    assert_eq!(event.venue_order_id, Some(venue_order_id));
+    assert_eq!(event.account_id, Some(account_id));
+    assert_eq!(event.reason.as_str(), message);
+    assert_eq!(order.status(), OrderStatus::Accepted);
+    assert!(!order.has_pending_update_command());
+    assert_eq!(order.venue_order_id(), Some(venue_order_id));
+    assert_eq!(order.price(), Some(Price::from("50000.0")));
+    assert_eq!(order.quantity(), Quantity::from("20"));
+    assert_eq!(order.filled_qty(), Quantity::from("0"));
+    assert_eq!(order.leaves_qty(), Quantity::from("20"));
+
+    let mut trade = valid_btc_trade();
+    trade["order_id"] = json!(venue_order_id.as_str());
+    trade["label"] = json!(client_order_id.as_str());
+    trade["state"] = json!("open");
+    send_trade_notification(&state, &[trade.clone(), trade]).await;
+    let result = recv_until(&mut rx, next_order_event).await;
+
+    let ExecutionEvent::Order(OrderEventAny::Filled(fill)) = result else {
+        panic!("Expected OrderFilled event, was {result:?}");
+    };
+
+    assert_eq!(fill.venue_order_id, venue_order_id);
+    assert_eq!(fill.trade_id, TradeId::from("BTC-VALID"));
+    assert_eq!(fill.last_px, Price::from("50000.0"));
+    assert_eq!(fill.last_qty, Quantity::from("10"));
+    assert_eq!(fill.commission, Some(Money::from("0.00010000 BTC")));
+    cache
+        .borrow_mut()
+        .update_order(&OrderEventAny::Filled(fill))
+        .unwrap();
+
+    state.command_responses.lock().await.modify = CommandResponse::Success;
+    let next_command_id = UUID4::new();
+    pending.event_id = UUID4::new();
+    pending.causation_id = Some(next_command_id);
+    cache
+        .borrow_mut()
+        .update_order(&OrderEventAny::PendingUpdate(pending))
+        .unwrap();
+    client
+        .modify_order(ModifyOrder {
+            command_id: next_command_id,
+            ..command
+        })
+        .unwrap();
+
+    let result = recv_until(&mut rx, next_order_event).await;
+
+    let ExecutionEvent::Order(OrderEventAny::Updated(event)) = result else {
+        panic!("Expected OrderUpdated event, was {result:?}");
+    };
+
+    let order = cache
+        .borrow_mut()
+        .update_order(&OrderEventAny::Updated(event))
+        .unwrap();
+
+    assert_eq!(event.causation_id, Some(next_command_id));
+    assert_eq!(event.venue_order_id, Some(venue_order_id));
+    assert_eq!(order.status(), OrderStatus::PartiallyFilled);
+    assert!(!order.has_pending_update_command());
+    assert_eq!(order.price(), Some(Price::from(price)));
+    assert_eq!(order.quantity(), Quantity::from(expected_amount));
+    assert_eq!(order.filled_qty(), Quantity::from("10"));
+    assert_eq!(order.leaves_qty(), Quantity::from(expected_leaves));
+    assert_eq!(state.command_request_count.load(Ordering::Relaxed), 3);
+
+    let mut portfolio = load_json("ws_portfolio.json");
+    portfolio["params"]["data"]["equity"] = json!(56.00055);
+    *state.notification.lock().await = Some(portfolio);
+    let marker_total = Money::from("56.00055 USDT");
+    recv_until(&mut rx, |event| {
+        assert!(!next_order_event(event), "Unexpected order event: {event:?}");
+        matches!(event, ExecutionEvent::Account(state) if state.balances.iter().any(|balance| balance.total == marker_total))
+    })
+    .await;
+
+    client.disconnect().await.unwrap();
 }
 
 #[rstest]
@@ -2518,6 +3831,7 @@ struct RawOrderRequest<'a> {
 
 #[derive(Deserialize)]
 struct RawOrderParams<'a> {
+    instrument_name: &'a str,
     label: &'a str,
     #[serde(borrow)]
     amount: &'a RawValue,
@@ -2569,7 +3883,7 @@ fn submit_order_command(order: &OrderAny) -> SubmitOrder {
         test_trader_id(),
         Some(*DERIBIT_CLIENT_ID),
         test_strategy_id(),
-        test_instrument_id(),
+        order.instrument_id(),
         order.client_order_id(),
         order.init_event().clone(),
         None,
@@ -2938,6 +4252,65 @@ async fn test_request_fill_reports_fails_in_scope_historical_miss() {
     assert!(uncached.to_string().contains("ETH-PERPETUAL.DERIBIT"));
 }
 
+#[rstest]
+#[case::empty_order_id("order_id", "")]
+#[case::empty_trade_id("trade_id", "")]
+#[case::whitespace_label("label", " ")]
+#[tokio::test]
+async fn test_invalid_trade_identifier_fails_fill_reports(
+    #[case] field: &str,
+    #[case] value: &str,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let client = cached_http_client(addr).await;
+    let account_id = AccountId::from("DERIBIT-001");
+    let instrument_id = InstrumentId::from("BTC-PERPETUAL.DERIBIT");
+    let corrected = bad_btc_trade(CORRECTED_FEE);
+    let mut invalid = corrected.clone();
+    invalid[field] = json!(value);
+    let trade_id = invalid["trade_id"].as_str().unwrap();
+    let expected_request_error = format!("failed to parse trade {trade_id} for BTC-PERPETUAL");
+    let expected_parse_error = format!("invalid Deribit fill {field}");
+
+    *state.user_trades_result.lock().await = trades_result(&[valid_btc_trade(), invalid.clone()]);
+
+    for instrument in [Some(instrument_id), None] {
+        let error = client
+            .request_fill_reports(account_id, instrument, None, None)
+            .await
+            .expect_err("a required malformed trade must fail the whole fill request");
+
+        assert_eq!(error.to_string(), expected_request_error);
+        assert_eq!(
+            error.chain().nth(1).unwrap().to_string(),
+            expected_parse_error
+        );
+    }
+
+    invalid["instrument_name"] = json!("BTC-27DEC24");
+    *state.user_trades_result.lock().await = trades_result(&[valid_btc_trade(), invalid]);
+    state
+        .unfiltered_instrument_trades
+        .store(true, Ordering::Relaxed);
+    let filtered = client
+        .request_fill_reports(account_id, Some(instrument_id), None, None)
+        .await
+        .expect("a trade for another instrument must be filtered before parsing");
+
+    assert_eq!(filtered.len(), 1);
+    assert_valid_fill(&filtered[0]);
+
+    *state.user_trades_result.lock().await = trades_result(&[valid_btc_trade(), corrected]);
+    let recovered = client
+        .request_fill_reports(account_id, Some(instrument_id), None, None)
+        .await
+        .expect("a request with the corrected trade must succeed");
+
+    assert_eq!(recovered.len(), 2);
+    assert_valid_fill(&recovered[0]);
+    assert_corrected_fill(&recovered[1]);
+}
+
 fn now_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2989,6 +4362,25 @@ async fn set_open_orders(state: &TestServerState, orders: &[Value]) {
     );
 }
 
+async fn send_trade_notification(state: &TestServerState, trades: &[Value]) {
+    *state.notification.lock().await = Some(json!({
+        "jsonrpc": "2.0",
+        "method": "subscription",
+        "params": {"channel": "user.trades.any.any.raw", "data": trades},
+    }));
+}
+
+fn spot_trade() -> Value {
+    let mut trade = valid_btc_trade();
+    trade["instrument_name"] = json!("BTC_USDC");
+    trade["trade_id"] = json!("SPOT-VALID");
+    trade["order_id"] = json!("SPOT-OPEN");
+    trade["price"] = json!("50000.123");
+    trade["amount"] = json!("0.0002");
+    trade["fee_currency"] = json!("USDC");
+    trade
+}
+
 async fn connect_scoped_client(
     addr: SocketAddr,
     load_ids: Option<Vec<InstrumentId>>,
@@ -3032,18 +4424,18 @@ async fn test_bulk_reconciliation_classifies_mixed_instrument_misses() {
     let (addr, state) = start_test_server().await.unwrap();
     let btc = InstrumentId::from("BTC-PERPETUAL.DERIBIT");
     let ts_ms = now_millis();
-    set_open_orders(
-        &state,
-        &[
-            reconciliation_order("BTC-OPEN", "BTC-PERPETUAL", "open", ts_ms),
-            reconciliation_order("ETH-OPEN", "ETH-PERPETUAL", "open", ts_ms),
-        ],
-    )
-    .await;
-    *state.positions_result.lock().await = Some(json!([
+
+    let open_orders = [
+        reconciliation_order("BTC-OPEN", "BTC-PERPETUAL", "open", ts_ms),
+        reconciliation_order("ETH-OPEN", "ETH-PERPETUAL", "open", ts_ms),
+    ];
+
+    let positions_result = json!([
         reconciliation_position("BTC-PERPETUAL", 50),
         reconciliation_position("ETH-PERPETUAL", 2),
-    ]));
+    ]);
+    set_open_orders(&state, &open_orders).await;
+    *state.positions_result.lock().await = Some(positions_result.clone());
     let mut recent_eth = uncached_eth_trade();
     recent_eth["timestamp"] = json!(ts_ms);
     *state.user_trades_result.lock().await =
@@ -3079,7 +4471,12 @@ async fn test_bulk_reconciliation_classifies_mixed_instrument_misses() {
     assert!(mass_status.reports_complete());
     assert_eq!(mass_status.lookback_start(), None);
 
+    set_open_orders(&state, &[]).await;
+    *state.positions_result.lock().await = Some(json!([]));
     let mut open_miss = connect_scoped_client(addr, None).await;
+    set_open_orders(&state, &open_orders).await;
+    *state.positions_result.lock().await = Some(positions_result);
+
     let open_error = open_miss
         .generate_order_status_reports(&order_reports_command(true))
         .await
@@ -3147,11 +4544,13 @@ async fn test_bulk_reconciliation_classifies_mixed_instrument_misses() {
 async fn test_explicit_scope_omits_cached_out_of_scope_orders() {
     let (addr, state) = start_test_server().await.unwrap();
     let ts_ms = now_millis();
+    let mut outside_scope = reconciliation_order("BTC-DATED", "BTC-27DEC24", "open", ts_ms);
+    outside_scope["order_state"] = json!("future_state");
     set_open_orders(
         &state,
         &[
             reconciliation_order("BTC-OPEN", "BTC-PERPETUAL", "open", ts_ms),
-            reconciliation_order("BTC-DATED", "BTC-27DEC24", "open", ts_ms),
+            outside_scope,
         ],
     )
     .await;
@@ -3169,6 +4568,202 @@ async fn test_explicit_scope_omits_cached_out_of_scope_orders() {
         InstrumentId::from("BTC-PERPETUAL.DERIBIT")
     );
     assert_eq!(orders[0].venue_order_id, VenueOrderId::from("BTC-OPEN"));
+}
+
+#[rstest]
+#[case::open_endpoint("private/get_open_orders", "open", "order_type", "trailing_stop", true)]
+#[case::open_endpoint_full_history(
+    "private/get_open_orders",
+    "open",
+    "time_in_force",
+    "future_tif",
+    false
+)]
+#[case::history_endpoint(
+    "private/get_order_history_by_currency",
+    "triggered",
+    "order_type",
+    "trailing_stop",
+    false
+)]
+#[case::unknown_state_in_history(
+    "private/get_order_history_by_currency",
+    "open",
+    "order_state",
+    "future_state",
+    false
+)]
+#[tokio::test]
+async fn test_unmappable_required_order_fails_periodic_and_startup_reads(
+    #[case] method: &str,
+    #[case] order_state: &str,
+    #[case] field: &str,
+    #[case] value: &str,
+    #[case] open_only: bool,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut client = connect_scoped_client(addr, Some(btc_scope())).await;
+    let now = now_millis();
+    let mut bad = reconciliation_order(
+        "BTC-UNMAPPABLE",
+        "BTC-PERPETUAL",
+        order_state,
+        now - 7_200_000,
+    );
+    bad[field] = value.into();
+    state.order_lookup_responses.lock().await.insert(
+        method.to_owned(),
+        (StatusCode::OK, json!({"result": [bad]})),
+    );
+    let mut command = order_reports_command(open_only);
+    command.start = Some(UnixNanos::from_millis(now - 3_600_000));
+
+    let periodic = client
+        .generate_order_status_reports(&command)
+        .await
+        .unwrap_err();
+    let startup = client.generate_mass_status(Some(60)).await.unwrap_err();
+    client.disconnect().await.unwrap();
+
+    for e in [periodic, startup] {
+        assert_eq!(
+            e.to_string(),
+            "failed to parse Deribit order BTC-UNMAPPABLE for BTC-PERPETUAL.DERIBIT"
+        );
+        assert!(format!("{e:#}").contains(&format!("{field} '{value}'")));
+    }
+}
+
+#[rstest]
+#[case::in_window(Some(0), "Unknown Deribit time_in_force 'future_tif'", true)]
+#[case::out_of_window(Some(7_200_000), "Unknown Deribit time_in_force 'future_tif'", false)]
+#[case::unrepresentable_timestamp(
+    None,
+    "Deribit order last_update_timestamp overflows nanoseconds",
+    true
+)]
+#[tokio::test]
+async fn test_unmappable_closed_order_marks_only_bounded_history_incomplete(
+    #[case] age_ms: Option<u64>,
+    #[case] reason: &str,
+    #[case] incomplete: bool,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut client = connect_scoped_client(addr, Some(btc_scope())).await;
+    let now = now_millis();
+    let mut bad = reconciliation_order("BTC-HISTORY-BAD", "BTC-PERPETUAL", "cancelled", now);
+    if let Some(age_ms) = age_ms {
+        bad["time_in_force"] = json!("future_tif");
+        bad["last_update_timestamp"] = json!(now - age_ms);
+    } else {
+        bad["last_update_timestamp"] = json!(u64::MAX);
+    }
+
+    let mut good = reconciliation_order("BTC-ORDER-VALID", "BTC-PERPETUAL", "filled", now);
+    good["filled_amount"] = json!(10);
+    let mut trade = valid_btc_trade();
+    trade["timestamp"] = json!(now);
+    *state.user_trades_result.lock().await = trades_result(&[trade]);
+    state.order_lookup_responses.lock().await.insert(
+        "private/get_order_history_by_currency".to_owned(),
+        (StatusCode::OK, json!({"result": [bad, good]})),
+    );
+
+    let mass = client
+        .generate_mass_status(Some(60))
+        .await
+        .unwrap()
+        .unwrap();
+    let direct = client
+        .generate_order_status_reports(&order_reports_command(false))
+        .await
+        .unwrap_err();
+    let unbounded = client.generate_mass_status(None).await.unwrap_err();
+    client.disconnect().await.unwrap();
+
+    let orders = mass.order_reports();
+    assert_eq!(orders.len(), 1);
+    let report = &orders[&VenueOrderId::from("BTC-ORDER-VALID")];
+    assert_eq!(report.instrument_id, test_instrument_id());
+    assert_eq!(report.order_status, OrderStatus::Filled);
+    assert_eq!(report.order_type, OrderType::Limit);
+    assert_eq!(report.time_in_force, TimeInForce::Gtc);
+    assert_eq!(report.filled_qty, Quantity::from("10"));
+    let fills = mass.fill_reports();
+    assert_eq!(fills.len(), 1);
+    let reports = &fills[&VenueOrderId::from("BTC-ORDER-VALID")];
+    assert_eq!(reports.len(), 1);
+    assert_valid_fill(&reports[0]);
+    assert_eq!(mass.reports_complete(), !incomplete);
+    assert_eq!(
+        mass.lookback_start(),
+        incomplete.then(|| mass.ts_init.saturating_sub(DurationNanos::from_mins(60))),
+    );
+
+    for e in [direct, unbounded] {
+        assert_eq!(
+            e.to_string(),
+            "failed to parse Deribit order BTC-HISTORY-BAD for BTC-PERPETUAL.DERIBIT"
+        );
+        assert!(format!("{e:#}").contains(reason));
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_order_report_instrument_filter_omits_unmappable_history_row() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let client = cached_http_client(addr).await;
+    let now = now_millis();
+    let bad = reconciliation_order("BTC-DATED", "BTC-27DEC24", "future_state", now);
+    let good = reconciliation_order("BTC-HISTORY-VALID", "BTC-PERPETUAL", "cancelled", now);
+    state.order_lookup_responses.lock().await.insert(
+        "private/get_order_history_by_instrument".to_owned(),
+        (StatusCode::OK, json!({"result": [bad, good]})),
+    );
+
+    let reports = client
+        .request_order_status_reports(
+            AccountId::from("DERIBIT-001"),
+            Some(test_instrument_id()),
+            Some(UnixNanos::from_millis(now)),
+            Some(UnixNanos::from_millis(now)),
+            false,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].venue_order_id,
+        VenueOrderId::from("BTC-HISTORY-VALID")
+    );
+    assert_eq!(reports[0].instrument_id, test_instrument_id());
+    assert_eq!(reports[0].order_status, OrderStatus::Canceled);
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_unreadable_position_fails_the_report_request() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut position = reconciliation_position("BTC-PERPETUAL", 1);
+    position["direction"] = json!("zero");
+    *state.positions_result.lock().await = Some(json!([position]));
+    let mut client = connect_scoped_client(addr, None).await;
+
+    let error = client
+        .generate_position_status_reports(&position_reports_command(None))
+        .await
+        .expect_err("zero direction with a non-zero size fails the request");
+    client.disconnect().await.unwrap();
+
+    let source = error.source().map_or_default(ToString::to_string);
+
+    assert_eq!(
+        error.to_string(),
+        "failed to parse position BTC-PERPETUAL.DERIBIT"
+    );
+    assert!(source.contains("has non-zero size"), "source was {source}");
 }
 
 #[rstest]
@@ -3353,11 +4948,575 @@ async fn test_connect_loads_required_instruments_before_reports() {
 }
 
 #[rstest]
+#[case::unrestricted(false)]
+#[case::scoped(true)]
 #[tokio::test]
-async fn test_commission_failure_fails_direct_targeted_and_mass_status_then_recovers() {
+async fn test_connect_loads_and_publishes_account_instruments(#[case] scoped: bool) {
     let (addr, state) = start_test_server().await.unwrap();
+    let ts_ms = now_millis();
+    let eth_order = reconciliation_order("ETH-OPEN", "ETH-PERPETUAL", "open", ts_ms);
+    let spot_order = reconciliation_order("SPOT-OPEN", "BTC_USDC", "open", ts_ms);
+    set_open_orders(
+        &state,
+        &[
+            eth_order.clone(),
+            spot_order.clone(),
+            reconciliation_order("OLD", "ETH-27DEC24", "filled", ts_ms),
+        ],
+    )
+    .await;
+    *state.positions_result.lock().await = Some(json!([
+        reconciliation_position("ETH-PERPETUAL", 20),
+        reconciliation_position("SOL-PERPETUAL", 30),
+        reconciliation_position("XRP-PERPETUAL", 0),
+    ]));
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    replace_data_event_sender(sender);
+    let mut client = connect_scoped_client(addr, scoped.then(btc_scope)).await;
+
+    let mut published = Vec::new();
+    while let Ok(DataEvent::Data(Data::Instrument(instrument))) = receiver.try_recv() {
+        published.push(instrument.id());
+    }
+
+    published.sort_unstable();
+    set_open_orders(&state, &[eth_order, spot_order]).await;
+
+    let orders = client
+        .generate_order_status_reports(&order_reports_command(true))
+        .await
+        .unwrap();
+    let positions = client
+        .generate_position_status_reports(&position_reports_command(None))
+        .await
+        .unwrap();
+    client.disconnect().await.unwrap();
+
+    let eth = InstrumentId::from("ETH-PERPETUAL.DERIBIT");
+    let sol = InstrumentId::from("SOL-PERPETUAL.DERIBIT");
+    let spot = InstrumentId::from("BTC_USDC.DERIBIT");
+
+    if scoped {
+        assert!(published.is_empty());
+        assert!(orders.is_empty());
+        assert!(positions.is_empty());
+        assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 0);
+    } else {
+        assert_eq!(published, [spot, eth, sol]);
+        assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 3);
+        let open = orders
+            .into_iter()
+            .map(|report| (report.instrument_id, report.venue_order_id))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            open,
+            [
+                (eth, VenueOrderId::from("ETH-OPEN")),
+                (spot, VenueOrderId::from("SPOT-OPEN"))
+            ]
+        );
+        let holdings = positions
+            .into_iter()
+            .map(|report| (report.instrument_id, report.quantity))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            holdings,
+            [(eth, Quantity::from("20")), (sol, Quantity::from("30"))]
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_connect_loads_open_order_instrument_while_positions_are_pending() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *state.positions_response_gate.lock().await = Some(gate);
+    set_open_orders(
+        &state,
+        &[reconciliation_order(
+            "SPOT-OPEN",
+            "BTC_USDC",
+            "open",
+            now_millis(),
+        )],
+    )
+    .await;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    replace_data_event_sender(sender);
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+
+    {
+        let mut connect = std::pin::pin!(client.connect());
+        let event = tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned while positions were pending: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(4), receiver.recv()) => event.unwrap().unwrap(),
+        };
+
+        let DataEvent::Data(Data::Instrument(definition)) = event else {
+            panic!("expected account instrument, received {event:?}");
+        };
+
+        assert_eq!(definition.id(), InstrumentId::from("BTC_USDC.DERIBIT"));
+        release.send(()).unwrap();
+        connect.await.unwrap();
+    }
+
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 1);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_connect_publishes_cached_account_instrument_while_lookups_are_pending() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let (release_orders, orders_gate) = tokio::sync::oneshot::channel();
+    *state.open_orders_response_gate.lock().await = Some(orders_gate);
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    *state.instrument_response_permits.lock().await = Some(Arc::clone(&permits));
+
+    let positions = [
+        "ETH-PERPETUAL",
+        "SOL-PERPETUAL",
+        "XRP-PERPETUAL",
+        "DOGE-PERPETUAL",
+    ]
+    .map(|name| reconciliation_position(name, 20));
+    *state.positions_result.lock().await = Some(json!(positions));
+    set_open_orders(
+        &state,
+        &[reconciliation_order(
+            "BTC-OPEN",
+            "BTC-PERPETUAL",
+            "open",
+            now_millis(),
+        )],
+    )
+    .await;
+
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    replace_data_event_sender(sender);
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+
+    {
+        let mut connect = std::pin::pin!(client.connect());
+        tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned during stalled metadata requests: {result:?}"),
+            () = wait_until_async(
+                || async { state.instrument_requests.load(Ordering::Relaxed) == positions.len() },
+                Duration::from_secs(2),
+            ) => {},
+        }
+        release_orders.send(()).unwrap();
+        let event = tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned before publishing the cached definition: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(2), receiver.recv()) => event.unwrap().unwrap(),
+        };
+
+        let DataEvent::Data(Data::Instrument(instrument)) = event else {
+            panic!("expected cached account instrument, received {event:?}");
+        };
+
+        assert_eq!(instrument.id(), InstrumentId::from("BTC-PERPETUAL.DERIBIT"));
+        assert_eq!(
+            state.instrument_requests.load(Ordering::Relaxed),
+            positions.len()
+        );
+        permits.add_permits(positions.len());
+        connect.await.unwrap();
+    }
+
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_connect_reuses_engine_definition_for_account_instrument() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut order = reconciliation_order("SPOT-OPEN", "BTC_USDC", "open", now_millis());
+    order["price"] = json!("50000.123");
+    set_open_orders(&state, &[order]).await;
+    *state.positions_result.lock().await = Some(json!([]));
+    *state.instrument_response_permits.lock().await =
+        Some(Arc::new(tokio::sync::Semaphore::new(0)));
+
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    let definition =
+        serde_json::from_str(&load_json("http_get_instrument_routed_spot.json").to_string())
+            .unwrap();
+    let instrument =
+        parse_deribit_instrument_any(&definition, UnixNanos::default(), UnixNanos::default())
+            .unwrap()
+            .unwrap();
+    cache.borrow_mut().add_instrument(instrument).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), client.connect())
+        .await
+        .expect("startup should use the definition already in the engine")
+        .unwrap();
+    let orders = client
+        .generate_order_status_reports(&order_reports_command(true))
+        .await
+        .unwrap();
+    send_trade_notification(&state, &[spot_trade()]).await;
+
+    let event = recv_until(&mut rx, |event| {
+        matches!(event, ExecutionEvent::Report(ExecutionReport::Fill(_)))
+    })
+    .await;
+
+    let ExecutionEvent::Report(ExecutionReport::Fill(fill)) = event else {
+        unreachable!();
+    };
+
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 0);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].price, Some(Price::from("50000.12")));
+    assert_eq!(fill.trade_id, TradeId::from("SPOT-VALID"));
+    assert_eq!(fill.last_px, Price::from("50000.12"));
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_account_lookup_preserves_newer_definition_during_reset() {
+    let (addr, state) = start_test_server().await.unwrap();
+    *state.positions_result.lock().await = Some(json!([]));
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    *state.instrument_response_permits.lock().await = Some(Arc::clone(&permits));
+    let symbol = "ETH-PERPETUAL";
+    let mut order = reconciliation_order("ETH-OPEN", symbol, "open", now_millis());
+    order["price"] = json!("50000.123");
+    set_open_orders(&state, &[order]).await;
+    client.reset().unwrap();
+
+    {
+        let mut connect = std::pin::pin!(client.connect());
+        tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned before starting the metadata lookup: {result:?}"),
+            () = wait_until_async(
+                || async { state.instrument_requests.load(Ordering::SeqCst) == 1 },
+                Duration::from_secs(3),
+            ) => {},
+        }
+
+        let mut definition = load_json("http_get_instrument.json")["result"].clone();
+        definition["instrument_name"] = json!(symbol);
+        definition["tick_size"] = json!(0.001);
+        let definition = serde_json::from_str(&definition.to_string()).unwrap();
+        let ts = get_atomic_clock_realtime().get_time_ns();
+        let instrument = parse_deribit_instrument_any(&definition, ts, ts)
+            .unwrap()
+            .unwrap();
+        publish_instrument(get_instrument_topic(instrument.id()), &instrument);
+        permits.add_permits(1);
+        connect.await.unwrap();
+    }
+
+    let orders = client
+        .generate_order_status_reports(&order_reports_command(true))
+        .await
+        .unwrap();
+    let mut trade = valid_btc_trade();
+    trade["instrument_name"] = json!(symbol);
+    trade["price"] = json!("50000.123");
+    send_trade_notification(&state, &[trade]).await;
+
+    let event = recv_until(&mut rx, |event| {
+        matches!(event, ExecutionEvent::Report(ExecutionReport::Fill(_)))
+    })
+    .await;
+
+    let ExecutionEvent::Report(ExecutionReport::Fill(fill)) = event else {
+        unreachable!();
+    };
+
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].price, Some(Price::from("50000.123")));
+    assert_eq!(
+        fill.instrument_id,
+        InstrumentId::from("ETH-PERPETUAL.DERIBIT")
+    );
+    assert_eq!(fill.last_px, Price::from("50000.123"));
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_exec_reset_republishes_prefetched_instrument_without_reconnecting_socket() {
+    let (addr, state) = start_test_server().await.unwrap();
+    *state.positions_result.lock().await = Some(json!([]));
+    set_open_orders(
+        &state,
+        &[reconciliation_order(
+            "SPOT-OPEN",
+            "BTC_USDC",
+            "open",
+            now_millis(),
+        )],
+    )
+    .await;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    replace_data_event_sender(sender);
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let DataEvent::Data(Data::Instrument(initial)) = receiver.try_recv().unwrap() else {
+        panic!("expected prefetched spot instrument");
+    };
+
+    cache.borrow_mut().add_instrument(*initial.clone()).unwrap();
+    client.reset().unwrap();
+    cache.borrow_mut().reset();
+    add_test_account_to_cache(&cache, client.account_id());
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *state.open_orders_response_gate.lock().await = Some(gate);
+
+    let republished = {
+        let mut connect = std::pin::pin!(client.connect());
+        let event = tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("connect returned while open orders were pending: {result:?}"),
+            event = tokio::time::timeout(Duration::from_secs(4), receiver.recv()) => event.unwrap().unwrap(),
+        };
+
+        let DataEvent::Data(Data::Instrument(definition)) = event else {
+            panic!("expected spot instrument after reset");
+        };
+
+        release.send(()).unwrap();
+        connect.await.unwrap();
+        definition
+    };
+
+    assert_eq!(republished.id(), InstrumentId::from("BTC_USDC.DERIBIT"));
+    assert!(republished.same_definition(&initial));
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 1);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_exec_repeated_connect_retries_timed_out_account_instrument() {
+    let (addr, state) = start_test_server().await.unwrap();
+    let mut order = reconciliation_order("SPOT-OPEN", "BTC_USDC", "open", now_millis());
+    order["price"] = json!("50000.123");
+    set_open_orders(&state, &[order]).await;
+    *state.positions_result.lock().await = Some(json!([]));
+    *state.instrument_response_permits.lock().await =
+        Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+
+    {
+        let mut connect = std::pin::pin!(client.connect());
+        tokio::select! {
+            biased;
+            result = connect.as_mut() => panic!("startup returned before requesting the account definition: {result:?}"),
+            () = wait_until_async(
+                || async { state.instrument_requests.load(Ordering::SeqCst) == 1 },
+                Duration::from_secs(3),
+            ) => {},
+        }
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::resume();
+        connect.await.unwrap();
+    }
+
+    let cmd = order_reports_command(true);
+    let missing = client
+        .generate_order_status_reports(&cmd)
+        .await
+        .unwrap_err();
+    assert!(missing.to_string().contains("BTC_USDC"));
+
+    *state.instrument_response_permits.lock().await = None;
+    client.connect().await.unwrap();
+    let reports = client.generate_order_status_reports(&cmd).await.unwrap();
+
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].price, Some(Price::from("50000.12")));
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[case::first_attempt(false)]
+#[case::failed_account_snapshot(true)]
+#[tokio::test]
+async fn test_exec_stop_refreshes_prefetched_instrument(#[case] fail_account_snapshot: bool) {
+    let (addr, state) = start_test_server().await.unwrap();
+    *state.positions_result.lock().await = Some(json!([]));
+    let mut order = reconciliation_order("SPOT-OPEN", "BTC_USDC", "open", now_millis());
+    order["price"] = json!("50000.123");
+    set_open_orders(&state, &[order]).await;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    replace_data_event_sender(sender);
+    let (mut client, _rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let DataEvent::Data(Data::Instrument(prefetched)) = receiver.try_recv().unwrap() else {
+        panic!("expected prefetched spot instrument");
+    };
+
+    let InstrumentAny::CurrencyPair(mut definition) = *prefetched else {
+        panic!("expected a currency pair");
+    };
+
+    definition.ts_init = UnixNanos::from(definition.ts_init.as_u64() + 1);
+    definition.price_precision = 3;
+    definition.price_increment = Price::from("0.001");
+    let stale = InstrumentAny::CurrencyPair(definition);
+    cache.borrow_mut().add_instrument(stale.clone()).unwrap();
+    client.on_instrument(stale);
+    let request = order_reports_command(true);
+    let before = client
+        .generate_order_status_reports(&request)
+        .await
+        .unwrap();
+
+    client.stop().unwrap();
+
+    if fail_account_snapshot {
+        state.fail_account_snapshot.store(true, Ordering::SeqCst);
+        let error = client.connect().await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("probe_account_snapshot_failed"),
+            "unexpected error: {error:#}"
+        );
+    }
+
+    client.connect().await.unwrap();
+    let after = client
+        .generate_order_status_reports(&request)
+        .await
+        .unwrap();
+
+    assert_eq!(before[0].price, Some(Price::from("50000.123")));
+    assert_eq!(after[0].price, Some(Price::from("50000.12")));
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 2);
+    assert_eq!(state.ws_upgrade_attempts.load(Ordering::SeqCst), 2);
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_prefetched_spot_instrument_accepts_definition_updates() {
+    let (addr, state) = start_test_server().await.unwrap();
+    *state.positions_result.lock().await = Some(json!([]));
+    let mut order = reconciliation_order("SPOT-OPEN", "BTC_USDC", "open", now_millis());
+    order["price"] = json!("50000.123");
+    set_open_orders(&state, &[order]).await;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    replace_data_event_sender(sender);
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+
+    let DataEvent::Data(Data::Instrument(prefetched)) = receiver.try_recv().unwrap() else {
+        panic!("expected prefetched spot instrument");
+    };
+
+    let InstrumentAny::CurrencyPair(mut definition) = *prefetched else {
+        panic!("expected a currency pair");
+    };
+
+    definition.ts_init = UnixNanos::from(definition.ts_init.as_u64() + 1);
+    definition.price_precision = 3;
+    definition.price_increment = Price::from("0.001");
+    client.on_instrument(definition.into());
+
+    let orders = client
+        .generate_order_status_reports(&order_reports_command(true))
+        .await
+        .unwrap();
+    send_trade_notification(&state, &[spot_trade()]).await;
+
+    let event = recv_until(&mut rx, |event| {
+        matches!(event, ExecutionEvent::Report(ExecutionReport::Fill(_)))
+    })
+    .await;
+
+    let ExecutionEvent::Report(ExecutionReport::Fill(fill)) = event else {
+        unreachable!();
+    };
+
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].price, Some(Price::from("50000.123")));
+    assert_eq!(fill.trade_id, TradeId::from("SPOT-VALID"));
+    assert_eq!(fill.last_px, Price::from("50000.123"));
+    client.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn test_disconnected_reset_drops_stale_websocket_instrument() {
+    let (addr, state) = start_test_server().await.unwrap();
+    set_open_orders(
+        &state,
+        &[reconciliation_order(
+            "SPOT-OPEN",
+            "BTC_USDC",
+            "open",
+            now_millis(),
+        )],
+    )
+    .await;
+    let (mut client, mut rx, cache) = create_test_execution_client(addr);
+    add_test_account_to_cache(&cache, client.account_id());
+    client.connect().await.unwrap();
+    client.disconnect().await.unwrap();
+    set_open_orders(&state, &[]).await;
+
+    client.reset().unwrap();
+    client.connect().await.unwrap();
+    send_trade_notification(&state, &[spot_trade(), valid_btc_trade()]).await;
+
+    let event = recv_until(&mut rx, |event| {
+        matches!(event, ExecutionEvent::Report(ExecutionReport::Fill(_)))
+    })
+    .await;
+
+    let ExecutionEvent::Report(ExecutionReport::Fill(fill)) = event else {
+        unreachable!();
+    };
+
+    assert_eq!(state.instrument_requests.load(Ordering::SeqCst), 1);
+    assert_valid_fill(&fill);
+    client.disconnect().await.unwrap();
+}
+
+#[rstest]
+#[case::amount_out_of_range(None)]
+#[case::blank_currency(Some(""))]
+#[case::unknown_currency(Some("UNREGISTERED-FEE"))]
+#[tokio::test]
+async fn test_commission_failure_fails_direct_targeted_and_mass_status_then_recovers(
+    #[case] fee_currency: Option<&str>,
+) {
+    let (addr, state) = start_test_server().await.unwrap();
+
+    let mut invalid_trade = if let Some(code) = fee_currency {
+        let mut trade = bad_btc_trade(CORRECTED_FEE);
+        trade["fee_currency"] = json!(code);
+        trade
+    } else {
+        bad_btc_trade(UNREPRESENTABLE_FEE)
+    };
+
     *state.user_trades_result.lock().await =
-        trades_result(&[valid_btc_trade(), bad_btc_trade(UNREPRESENTABLE_FEE)]);
+        trades_result(&[valid_btc_trade(), invalid_trade.clone()]);
     let (mut client, mut rx, cache) = create_test_execution_client(addr);
     add_test_account_to_cache(&cache, AccountId::from("DERIBIT-001"));
     client.connect().await.expect("connect");
@@ -3395,7 +5554,20 @@ async fn test_commission_failure_fails_direct_targeted_and_mass_status_then_reco
     assert_valid_fill(&targeted_other[0]);
 
     for error in [direct_error, targeted_error, mass_error] {
-        assert_commission_failure(&error);
+        if let Some(code) = fee_currency {
+            assert_eq!(
+                error.to_string(),
+                "failed to parse trade BTC-BAD for BTC-PERPETUAL",
+            );
+            assert_eq!(
+                error.downcast_ref::<CurrencyLookupError>(),
+                Some(&CurrencyLookupError::UnknownCode {
+                    code: code.to_owned()
+                }),
+            );
+        } else {
+            assert_commission_failure(&error);
+        }
     }
 
     while let Ok(event) = rx.try_recv() {
@@ -3442,15 +5614,25 @@ async fn test_commission_failure_fails_direct_targeted_and_mass_status_then_reco
     assert_eq!(targeted.len(), 1);
     assert_corrected_fill(&targeted[0]);
     let fills = mass_status.fill_reports();
+    assert_eq!(fills.len(), 2);
     assert_eq!(fills.get(&bad_order).expect("corrected mass fill").len(), 1);
     assert_corrected_fill(&fills[&bad_order][0]);
-    assert_eq!(
-        fills
-            .get(&VenueOrderId::from("BTC-ORDER-VALID"))
-            .expect("valid mass fill")
-            .len(),
-        1
-    );
+    let valid = &fills[&VenueOrderId::from("BTC-ORDER-VALID")];
+    assert_eq!(valid.len(), 1);
+    assert_valid_fill(&valid[0]);
+
+    invalid_trade["instrument_name"] = json!("BTC-27DEC24");
+    *state.user_trades_result.lock().await = trades_result(&[valid_btc_trade(), invalid_trade]);
+    state
+        .unfiltered_instrument_trades
+        .store(true, Ordering::Relaxed);
+    let filtered = client
+        .generate_fill_reports(fill_command(Some(instrument_id), None))
+        .await
+        .expect("trades for a different instrument must be omitted");
+
+    assert_eq!(filtered.len(), 1);
+    assert_valid_fill(&filtered[0]);
 
     client.disconnect().await.expect("disconnect");
 }

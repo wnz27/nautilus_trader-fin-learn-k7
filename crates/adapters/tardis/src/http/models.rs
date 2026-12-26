@@ -23,7 +23,7 @@ use crate::common::{
     parse::{deserialize_f64_or_string, deserialize_opt_f64_or_string, deserialize_uppercase},
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// The metadata of a particular instrument.
 /// See <https://docs.tardis.dev/api/instruments-metadata-api>.
@@ -33,9 +33,9 @@ pub struct TardisInstrumentInfo {
     pub id: Ustr,
     /// The instrument exchange.
     pub exchange: TardisExchange,
-    /// The instrument base currency (normalized, e.g., BTC for BitMEX, not XBT).
+    /// The normalized instrument base currency.
     pub base_currency: Ustr,
-    /// The instrument quote currency (normalized, e.g., BTC for BitMEX, not XBT).
+    /// The normalized instrument quote currency.
     pub quote_currency: Ustr,
     /// The instrument type e.g., spot, perpetual, future, option.
     #[serde(rename = "type")]
@@ -96,7 +96,7 @@ pub struct TardisInstrumentInfo {
     pub extra: serde_json::Map<String, Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// The changes info returned by the exchanges API.
 pub struct TardisInstrumentChanges {

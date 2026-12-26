@@ -19,7 +19,7 @@ use serde::{Deserialize, Deserializer};
 use crate::defi::{chain::Chain, hex::deserialize_hex_number};
 
 /// Represents a transaction on an EVM based blockchain.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(
     feature = "python",
@@ -179,6 +179,7 @@ mod tests {
             Ok(rpc_response) => rpc_response.result.unwrap(),
             Err(e) => panic!("Failed to deserialize transaction RPC response: {e}"),
         };
+
         assert_eq!(tx.chain.name, Blockchain::Ethereum);
         assert_eq!(
             tx.hash,
@@ -215,6 +216,7 @@ mod tests {
             Ok(rpc_response) => rpc_response.result.unwrap(),
             Err(e) => panic!("Failed to deserialize transaction RPC response: {e}"),
         };
+
         assert_eq!(tx.chain.name, Blockchain::Ethereum);
         assert_eq!(
             tx.hash,

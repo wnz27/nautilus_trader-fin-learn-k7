@@ -40,10 +40,11 @@ use nautilus_lighter::{
         LighterCandleResolution, LighterEnvironment, LighterFundingResolution, LighterMarketStatus,
         LighterOrderBookFilter, LighterTxType,
     },
+    config::LighterBinaryOptionsConfig,
     http::{
         client::{
-            LIGHTER_CANDLES_MAX_LIMIT, LIGHTER_FUNDINGS_MAX_LIMIT, LIGHTER_REST_PAGE_SIZE,
-            LighterHttpClient, LighterRawHttpClient,
+            LIGHTER_CANDLES_MAX_LIMIT, LIGHTER_EVENTS_MAX_IDS, LIGHTER_FUNDINGS_MAX_LIMIT,
+            LIGHTER_REST_PAGE_SIZE, LighterHttpClient, LighterRawHttpClient,
         },
         error::LighterHttpError,
         models::{LighterSendTxBatchRequest, LighterSendTxRequest},
@@ -51,8 +52,8 @@ use nautilus_lighter::{
             LighterAccountActiveOrdersQuery, LighterAccountActiveOrdersQueryBuilder,
             LighterAccountInactiveOrdersQuery, LighterAccountInactiveOrdersQueryBuilder,
             LighterAccountLookup, LighterAccountOrdersQuery, LighterAccountOrdersQueryBuilder,
-            LighterAccountQuery, LighterCandlesQuery, LighterCandlesQueryBuilder,
-            LighterFundingsQuery, LighterMakerOnlyApiKeysQuery,
+            LighterAccountQuery, LighterCandlesQuery, LighterCandlesQueryBuilder, LighterEventKind,
+            LighterEventsQuery, LighterFundingsQuery, LighterMakerOnlyApiKeysQuery,
             LighterMakerOnlyApiKeysQueryBuilder, LighterNextNonceQuery,
             LighterOrderBookDetailsQuery, LighterOrderBookDetailsQueryBuilder,
             LighterOrderBookOrdersQuery, LighterOrderBooksQuery, LighterOrderBooksQueryBuilder,
@@ -88,6 +89,8 @@ const HTTP_RECENT_TRADES: &str = include_str!("../../test_data/http_recent_trade
 const HTTP_CANDLES: &str = include_str!("../../test_data/http_candles.json");
 const HTTP_FUNDINGS: &str = include_str!("../../test_data/http_fundings.json");
 const HTTP_ACCOUNT: &str = include_str!("../../test_data/http_account.json");
+const HTTP_BINARY_OPTION_EVENTS: &str =
+    include_str!("../../test_data/http_binary_option_events.json");
 const MINUTE_MS: i64 = 60_000;
 const HISTORY_REQUEST_PAGE_CAP: usize = 500;
 
@@ -188,6 +191,7 @@ async fn raw_client_get_order_book_orders_sends_query_and_parses_response() {
         spawn_server(Router::new().route("/api/v1/orderBookOrders", get(handle_order_book_orders)))
             .await;
     let client = raw_client(base_url);
+
     let query = LighterOrderBookOrdersQuery {
         market_id: 0,
         limit: 25,
@@ -279,6 +283,7 @@ async fn raw_client_sends_auth_only_in_header(
             move |headers: HeaderMap, Query(params): Query<HashMap<String, String>>| {
                 let expected_params = expected_params.clone();
                 let body = body.clone();
+
                 async move {
                     assert_eq!(
                         headers
@@ -321,6 +326,7 @@ async fn raw_client_sends_auth_only_in_header(
                     auth,
                     account_index: 712_440,
                     market_id: 3,
+                    market_type: None,
                 })
                 .await
                 .unwrap()
@@ -333,6 +339,7 @@ async fn raw_client_sends_auth_only_in_header(
                     auth,
                     account_index: 712_440,
                     market_id: None,
+                    market_type: None,
                     ask_filter: None,
                     between_timestamps: None,
                     cursor: None,
@@ -398,6 +405,7 @@ async fn raw_client_get_fundings_sends_query_and_parses_response() {
     let base_url =
         spawn_server(Router::new().route("/api/v1/fundings", get(handle_fundings))).await;
     let client = raw_client(base_url);
+
     let query = LighterFundingsQuery {
         market_id: 0,
         resolution: LighterFundingResolution::OneHour,
@@ -495,6 +503,7 @@ async fn raw_client_get_account_orders_serializes_client_order_indexes(#[case] i
                   Query(params): Query<HashMap<String, String>>,
                   Query(query): Query<LighterAccountOrdersQuery>| {
                 let expected_indexes = expected_indexes.clone();
+
                 async move {
                     assert_eq!(
                         headers
@@ -571,6 +580,7 @@ async fn raw_client_get_next_nonce_sends_query_and_parses_response() {
     let base_url =
         spawn_server(Router::new().route("/api/v1/nextNonce", get(handle_next_nonce))).await;
     let client = raw_client(base_url);
+
     let query = LighterNextNonceQuery {
         account_index: 12_345,
         api_key_index: 5,
@@ -715,6 +725,7 @@ async fn raw_client_send_tx_batch_posts_form_and_parses_response() {
     let base_url =
         spawn_server(Router::new().route("/api/v1/sendTxBatch", post(handle_send_tx_batch))).await;
     let client = raw_client(base_url);
+
     let request = LighterSendTxBatchRequest::new(
         format!(
             "[{},{}]",
@@ -743,6 +754,7 @@ async fn raw_client_send_tx_batch_parses_missing_volume_quota_remaining() {
     ))
     .await;
     let client = raw_client(base_url);
+
     let request = LighterSendTxBatchRequest::new(
         format!(
             "[{},{}]",
@@ -773,10 +785,12 @@ async fn raw_client_send_tx_maps_success_body_errors() {
     )
     .await;
     let client = raw_client(base_url);
+
     let request = LighterSendTxRequest::new(
         LighterTxType::CreateOrder as u8,
         r#"{"AccountIndex":1,"Nonce":2,"Sig":"0xsig"}"#,
     );
+
     let batch_request = LighterSendTxBatchRequest::new("[14,15]", "[]");
 
     let venue_error = client.send_tx(&request).await.unwrap_err();
@@ -797,6 +811,7 @@ async fn raw_client_maps_rate_limit_status() {
     let base_url =
         spawn_server(Router::new().route("/api/v1/recentTrades", get(handle_rate_limit))).await;
     let client = raw_client(base_url);
+
     let query = LighterRecentTradesQuery {
         market_id: 0,
         limit: 10,
@@ -862,6 +877,7 @@ async fn raw_client_maps_success_body_errors() {
     .await;
     let client = raw_client(base_url);
     let order_books_query = LighterOrderBooksQueryBuilder::default().build().unwrap();
+
     let recent_trades_query = LighterRecentTradesQuery {
         market_id: 0,
         limit: 10,
@@ -889,12 +905,14 @@ async fn raw_client_maps_success_body_errors() {
 #[tokio::test]
 async fn raw_client_retries_transient_5xx_then_succeeds() {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = TransientFailureState {
         calls: calls.clone(),
         fail_until: 2,
         fail_status: StatusCode::SERVICE_UNAVAILABLE,
         success_body: HTTP_ORDER_BOOKS,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBooks", get(handle_transient_failure))
@@ -913,12 +931,14 @@ async fn raw_client_retries_transient_5xx_then_succeeds() {
 #[tokio::test]
 async fn raw_client_returns_persistent_503_after_retry_exhaustion() {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = TransientFailureState {
         calls: calls.clone(),
         fail_until: u32::MAX,
         fail_status: StatusCode::SERVICE_UNAVAILABLE,
         success_body: HTTP_ORDER_BOOKS,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBooks", get(handle_transient_failure))
@@ -937,12 +957,14 @@ async fn raw_client_returns_persistent_503_after_retry_exhaustion() {
 #[tokio::test]
 async fn raw_client_retries_429_rate_limit_then_succeeds() {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = TransientFailureState {
         calls: calls.clone(),
         fail_until: 1,
         fail_status: StatusCode::TOO_MANY_REQUESTS,
         success_body: HTTP_ORDER_BOOKS,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBooks", get(handle_transient_failure))
@@ -961,12 +983,14 @@ async fn raw_client_retries_429_rate_limit_then_succeeds() {
 #[tokio::test]
 async fn raw_client_does_not_retry_4xx_other_than_429() {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = TransientFailureState {
         calls: calls.clone(),
         fail_until: u32::MAX,
         fail_status: StatusCode::BAD_REQUEST,
         success_body: HTTP_ORDER_BOOKS,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBooks", get(handle_transient_failure))
@@ -987,6 +1011,7 @@ async fn raw_client_retries_5xx_carrying_structured_venue_body() {
     // Pins the status-first guard: a 5xx with a `{code,message}` body
     // must not collapse to non-retryable Venue.
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = StructuredFailureState {
         calls: calls.clone(),
         fail_until: 2,
@@ -994,6 +1019,7 @@ async fn raw_client_retries_5xx_carrying_structured_venue_body() {
         fail_body: r#"{"code":50001,"message":"server busy"}"#,
         success_body: HTTP_ORDER_BOOKS,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBooks", get(handle_structured_failure))
@@ -1014,6 +1040,7 @@ async fn raw_client_retries_429_carrying_unrelated_venue_body() {
     // Same shape as the 5xx case: 429 must classify by status, not by a
     // non-429 venue code in the body.
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = StructuredFailureState {
         calls: calls.clone(),
         fail_until: 1,
@@ -1021,6 +1048,7 @@ async fn raw_client_retries_429_carrying_unrelated_venue_body() {
         fail_body: r#"{"code":1001,"message":"slow down"}"#,
         success_body: HTTP_ORDER_BOOKS,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBooks", get(handle_structured_failure))
@@ -1040,12 +1068,14 @@ async fn raw_client_retries_429_carrying_unrelated_venue_body() {
 async fn raw_client_send_tx_post_is_single_shot_on_5xx() {
     // sendTx POST must not auto-retry: signed-nonce idempotency.
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = TransientFailureState {
         calls: calls.clone(),
         fail_until: u32::MAX,
         fail_status: StatusCode::SERVICE_UNAVAILABLE,
         success_body: "",
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/sendTx", post(handle_transient_post))
@@ -1129,7 +1159,6 @@ async fn raw_client_stops_when_retry_after_exceeds_budget(#[case] status: Status
     let query = LighterOrderBooksQueryBuilder::default().build().unwrap();
 
     let error = client.get_order_books(&query).await.unwrap_err();
-
     let retry_after = match error {
         LighterHttpError::RateLimit {
             message,
@@ -1257,6 +1286,7 @@ async fn domain_client_registers_markets_and_parses_recent_trades() {
         }
         other => panic!("expected crypto perpetual, was {other:?}"),
     }
+
     assert_eq!(ticks.len(), 1);
     assert_eq!(ticks[0].instrument_id, instrument.id());
     assert_eq!(ticks[0].price, Price::from("2361.31"));
@@ -1327,11 +1357,13 @@ async fn domain_client_request_bars_fills_market_id_and_parses_bars() {
     let client =
         LighterHttpClient::new(LighterEnvironment::Mainnet, Some(base_url), 10, None).unwrap();
     let instrument = create_test_instrument();
+
     let bar_type = BarType::new(
         instrument.id(),
         BarSpecification::new(1, BarAggregation::Minute, PriceType::Last),
         AggregationSource::External,
     );
+
     let start = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
     let end = Timestamp::from_millisecond(1_700_000_120_000).unwrap();
 
@@ -1420,10 +1452,12 @@ async fn domain_client_request_funding_rates_parses_signed_rates() {
 async fn domain_client_request_funding_rates_paginates_range() {
     let calls = Arc::new(AtomicUsize::new(0));
     let interval_ms = LighterFundingResolution::OneHour.interval_millis();
+
     let state = PaginatedFundingsState {
         start_ms: 1_778_702_400_000,
         calls: Arc::clone(&calls),
     };
+
     let page_span_ms = i64::from(LIGHTER_FUNDINGS_MAX_LIMIT - 1) * interval_ms;
     let boundary_ms = state.start_ms + page_span_ms;
     let end_ms = boundary_ms + interval_ms;
@@ -1467,10 +1501,12 @@ async fn domain_client_request_funding_rates_paginates_range() {
 async fn domain_client_request_funding_rates_caps_to_limit_across_pages() {
     let calls = Arc::new(AtomicUsize::new(0));
     let interval_ms = LighterFundingResolution::OneHour.interval_millis();
+
     let state = PaginatedFundingsState {
         start_ms: 1_778_702_400_000,
         calls: Arc::clone(&calls),
     };
+
     let page_span_ms = i64::from(LIGHTER_FUNDINGS_MAX_LIMIT - 1) * interval_ms;
     let end_ms = state.start_ms + page_span_ms + interval_ms;
     let base_url = spawn_server(
@@ -1514,9 +1550,11 @@ async fn domain_client_request_funding_rates_caps_to_limit_across_pages() {
 #[tokio::test]
 async fn domain_client_request_funding_rates_without_start_returns_latest_limit() {
     let interval_ms = LighterFundingResolution::OneHour.interval_millis();
+
     let state = LatestFundingsState {
         end_ms: 1_778_706_000_000,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBookDetails", get(handle_order_book_details))
@@ -1564,6 +1602,7 @@ async fn domain_client_request_funding_rates_reports_incomplete_after_page_cap()
         }
         e => panic!("expected incomplete funding-rate history error, was {e:?}"),
     }
+
     assert_eq!(calls, HISTORY_REQUEST_PAGE_CAP);
 }
 
@@ -1602,10 +1641,12 @@ async fn domain_client_request_funding_rates_accepts_limit_on_final_capped_page(
 #[tokio::test]
 async fn domain_client_request_bars_filters_incomplete_candle() {
     let now_ms = Timestamp::now().as_millisecond();
+
     let state = IncompleteCandlesState {
         completed_start_ms: now_ms - 2 * MINUTE_MS,
         incomplete_start_ms: now_ms - MINUTE_MS / 2,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBookDetails", get(handle_order_book_details))
@@ -1642,6 +1683,7 @@ async fn domain_client_request_bars_without_start_returns_latest_completed_limit
     let state = LatestCandlesState {
         end_ms: 1_700_000_180_000,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBookDetails", get(handle_order_book_details))
@@ -1680,10 +1722,12 @@ async fn domain_client_request_bars_without_start_returns_latest_completed_limit
 #[tokio::test]
 async fn domain_client_request_bars_paginates_range() {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = PaginatedCandlesState {
         start_ms: 1_700_000_000_000,
         calls: Arc::clone(&calls),
     };
+
     let end_ms = state.start_ms + (i64::from(LIGHTER_CANDLES_MAX_LIMIT) + 1) * MINUTE_MS;
     let base_url = spawn_server(
         Router::new()
@@ -1720,7 +1764,6 @@ async fn domain_client_request_bars_paginates_range() {
 #[tokio::test]
 async fn domain_client_request_bars_reports_incomplete_after_page_cap() {
     let (result, calls) = request_bar_history_pages(HISTORY_REQUEST_PAGE_CAP + 1, None, None).await;
-
     match result.unwrap_err() {
         LighterHttpError::HistoryIncomplete { data_type, pages } => {
             assert_eq!(data_type, "bar");
@@ -1728,6 +1771,7 @@ async fn domain_client_request_bars_reports_incomplete_after_page_cap() {
         }
         e => panic!("expected incomplete bar history error, was {e:?}"),
     }
+
     assert_eq!(calls, HISTORY_REQUEST_PAGE_CAP);
 }
 
@@ -1812,6 +1856,58 @@ async fn domain_client_request_instrument_errors_when_not_found() {
 }
 
 #[tokio::test]
+async fn raw_client_get_account_preserves_pagination() {
+    let cursor = "page+/ token=&";
+
+    let base_url = spawn_server(Router::new().route(
+        "/api/v1/account",
+        get(
+            move |Query(params): Query<HashMap<String, String>>| async move {
+                let expected = HashMap::from([
+                    ("by".to_string(), "l1_address".to_string()),
+                    (
+                        "value".to_string(),
+                        "0x0000000000000000000000000000000000000000".to_string(),
+                    ),
+                    ("active_only".to_string(), "false".to_string()),
+                ]);
+
+                if params.contains_key("cursor") {
+                    let mut expected = expected;
+                    expected.insert("cursor".to_string(), cursor.to_string());
+                    assert_eq!(params, expected);
+                    serde_json::json!({"code": 200, "total": 0, "accounts": []}).to_string()
+                } else {
+                    assert_eq!(params, expected);
+                    let mut body: serde_json::Value = serde_json::from_str(HTTP_ACCOUNT).unwrap();
+                    body["next_cursor"] = cursor.into();
+                    body.to_string()
+                }
+            },
+        ),
+    ))
+    .await;
+
+    let client = raw_client(base_url);
+
+    let mut query = LighterAccountQuery {
+        by: LighterAccountLookup::L1Address,
+        value: "0x0000000000000000000000000000000000000000".to_string(),
+        cursor: None,
+        active_only: Some(false),
+    };
+
+    let first = client.get_account(&query).await.unwrap();
+    query.cursor = first.next_cursor.clone();
+    let last = client.get_account(&query).await.unwrap();
+
+    assert_eq!(first.accounts[0].account_index, 123_456);
+    assert_eq!(first.next_cursor.as_deref(), Some(cursor));
+    assert!(last.accounts.is_empty());
+    assert_eq!(last.next_cursor, None);
+}
+
+#[tokio::test]
 async fn domain_client_get_account_detail_queries_by_index_and_parses_first_account() {
     let base_url = spawn_server(Router::new().route("/api/v1/account", get(handle_account))).await;
     let client =
@@ -1850,10 +1946,12 @@ async fn request_funding_history_pages(
     limit: Option<usize>,
 ) -> (Result<Vec<FundingRateUpdate>, LighterHttpError>, usize) {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = CappedHistoryState {
         calls: Arc::clone(&calls),
         row_page,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBookDetails", get(handle_order_book_details))
@@ -1886,10 +1984,12 @@ async fn request_bar_history_pages(
     limit: Option<u32>,
 ) -> (Result<Vec<Bar>, LighterHttpError>, usize) {
     let calls = Arc::new(AtomicUsize::new(0));
+
     let state = CappedHistoryState {
         calls: Arc::clone(&calls),
         row_page,
     };
+
     let base_url = spawn_server(
         Router::new()
             .route("/api/v1/orderBookDetails", get(handle_order_book_details))
@@ -2251,6 +2351,7 @@ async fn handle_capped_fundings(
     } else {
         fundings_response(&[])
     };
+
     (StatusCode::OK, body).into_response()
 }
 
@@ -2284,6 +2385,7 @@ async fn handle_capped_candles(
     } else {
         candles_response(&[])
     };
+
     (StatusCode::OK, body).into_response()
 }
 
@@ -2443,6 +2545,8 @@ async fn handle_account_inactive_orders(
 async fn handle_account(Query(query): Query<LighterAccountQuery>) -> Response {
     assert_eq!(query.by, LighterAccountLookup::Index);
     assert_eq!(query.value, "123456");
+    assert_eq!(query.cursor, None);
+    assert_eq!(query.active_only, None);
     (StatusCode::OK, HTTP_ACCOUNT).into_response()
 }
 
@@ -2627,7 +2731,6 @@ fn millis_to_unix_nanos(timestamp_ms: i64) -> UnixNanos {
 async fn spawn_server(router: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-
     tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
@@ -2655,4 +2758,292 @@ fn create_test_instrument() -> InstrumentAny {
             .build()
             .unwrap(),
     )
+}
+
+#[tokio::test]
+async fn test_request_events_paginates_cursors_and_filters_operator_separately_from_creator() {
+    let fixture: serde_json::Value = serde_json::from_str(HTTP_BINARY_OPTION_EVENTS).unwrap();
+    let event_one = fixture["events"][0].clone();
+    let event_two = fixture["events"][1].clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let seen_queries = Arc::new(tokio::sync::Mutex::new(
+        Vec::<HashMap<String, String>>::new(),
+    ));
+
+    let calls_handler = Arc::clone(&calls);
+    let queries_handler = Arc::clone(&seen_queries);
+
+    let router = Router::new().route(
+        "/api/v1/events",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let calls_handler = Arc::clone(&calls_handler);
+            let queries_handler = Arc::clone(&queries_handler);
+            let event_one = event_one.clone();
+            let event_two = event_two.clone();
+
+            async move {
+                let page = calls_handler.fetch_add(1, Ordering::SeqCst);
+                queries_handler.lock().await.push(params.clone());
+
+                let body = match page {
+                    0 => serde_json::json!({
+                        "code": 200,
+                        "next_cursor": 92,
+                        "events": [event_one],
+                    }),
+                    1 => serde_json::json!({
+                        "code": 200,
+                        "next_cursor": 13780,
+                        "events": [event_two],
+                    }),
+                    _ => serde_json::json!({
+                        "code": 200,
+                        "next_cursor": 0,
+                        "events": [],
+                    }),
+                };
+
+                (StatusCode::OK, body.to_string()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_server(router).await;
+    let client =
+        LighterHttpClient::new(LighterEnvironment::Testnet, Some(base_url), 10, None).unwrap();
+
+    let events = client
+        .request_events(&LighterEventsQuery {
+            active: Some(true),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+    let queries = seen_queries.lock().await;
+    assert_eq!(queries[0].get("cursor"), None);
+    assert_eq!(queries[1].get("cursor").map(String::as_str), Some("92"));
+    assert_eq!(queries[2].get("cursor").map(String::as_str), Some("13780"));
+    drop(queries);
+
+    // Reset page counter and verify creator + separate operator filter via discovery config.
+    calls.store(0, Ordering::SeqCst);
+    let bo_config = LighterBinaryOptionsConfig::builder()
+        .creator_account_index(11)
+        .operator_account_index(17)
+        .active(None)
+        .build();
+    let instruments = client
+        .request_binary_option_instruments(&bo_config)
+        .await
+        .unwrap();
+
+    assert_eq!(instruments.len(), 1);
+    assert_eq!(
+        instruments[0].id(),
+        InstrumentId::from("EXAMPLE-A-4331-BO.LIGHTER")
+    );
+    assert_eq!(
+        client.market_registry().instrument_id(4331),
+        Some(instruments[0].id())
+    );
+    assert_eq!(client.market_registry().instrument_id(4332), None);
+}
+
+#[tokio::test]
+async fn test_request_binary_option_single_market_lookup_filters_multi_book_event_without_extra_page()
+ {
+    let fixture: serde_json::Value = serde_json::from_str(HTTP_BINARY_OPTION_EVENTS).unwrap();
+    let multi_book_event = fixture["events"][0].clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let seen_queries = Arc::new(tokio::sync::Mutex::new(
+        Vec::<HashMap<String, String>>::new(),
+    ));
+
+    let calls_handler = Arc::clone(&calls);
+    let queries_handler = Arc::clone(&seen_queries);
+
+    let router = Router::new().route(
+        "/api/v1/events",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let calls_handler = Arc::clone(&calls_handler);
+            let queries_handler = Arc::clone(&queries_handler);
+            let multi_book_event = multi_book_event.clone();
+
+            async move {
+                calls_handler.fetch_add(1, Ordering::SeqCst);
+                queries_handler.lock().await.push(params);
+                // Live venue returns next_cursor = event_id and every book of the event.
+                let body = serde_json::json!({
+                    "code": 200,
+                    "next_cursor": 92,
+                    "events": [multi_book_event],
+                });
+                (StatusCode::OK, body.to_string()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_server(router).await;
+    let client =
+        LighterHttpClient::new(LighterEnvironment::Testnet, Some(base_url), 10, None).unwrap();
+
+    let recovered = client
+        .request_binary_option_instruments_by_market_ids(&[4331])
+        .await
+        .unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(
+        recovered[0].0.id(),
+        InstrumentId::from("EXAMPLE-A-4331-BO.LIGHTER")
+    );
+    assert_eq!(recovered[0].1, LighterMarketStatus::Settled);
+    assert_eq!(client.market_registry().instrument_id(4332), None);
+
+    let queries = seen_queries.lock().await;
+    assert_eq!(
+        queries[0].get("market_ids").map(String::as_str),
+        Some("4331")
+    );
+    assert_eq!(queries[0].get("active"), None);
+}
+
+#[tokio::test]
+async fn test_request_events_chunks_market_ids_above_fifty() {
+    let seen_chunks = Arc::new(tokio::sync::Mutex::new(Vec::<usize>::new()));
+    let chunks_handler = Arc::clone(&seen_chunks);
+    let router = Router::new().route(
+        "/api/v1/events",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let chunks_handler = Arc::clone(&chunks_handler);
+
+            async move {
+                let count = params
+                    .get("market_ids")
+                    .map_or(0, |ids| ids.split(',').count());
+                chunks_handler.lock().await.push(count);
+                let body = serde_json::json!({
+                    "code": 200,
+                    "next_cursor": 0,
+                    "events": [],
+                });
+                (StatusCode::OK, body.to_string()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_server(router).await;
+    let client =
+        LighterHttpClient::new(LighterEnvironment::Testnet, Some(base_url), 10, None).unwrap();
+
+    let market_ids: Vec<i64> = (1..=65).collect();
+
+    let events = client
+        .request_events(&LighterEventsQuery {
+            market_ids,
+            event_kind: Some(LighterEventKind::OneOff),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(events.is_empty());
+    assert_eq!(*seen_chunks.lock().await, vec![LIGHTER_EVENTS_MAX_IDS, 15]);
+}
+
+#[tokio::test]
+async fn test_request_events_validates_inputs_chunks_event_ids_and_stops_on_repeated_cursor() {
+    let fixture: serde_json::Value = serde_json::from_str(HTTP_BINARY_OPTION_EVENTS).unwrap();
+    let event0 = fixture["events"][0].clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_event_chunks = Arc::new(tokio::sync::Mutex::new(Vec::<usize>::new()));
+
+    let calls_handler = Arc::clone(&calls);
+    let chunks_handler = Arc::clone(&seen_event_chunks);
+
+    let router = Router::new().route(
+        "/api/v1/events",
+        get(move |Query(params): Query<HashMap<String, String>>| {
+            let calls_handler = Arc::clone(&calls_handler);
+            let chunks_handler = Arc::clone(&chunks_handler);
+            let event0 = event0.clone();
+
+            async move {
+                calls_handler.fetch_add(1, Ordering::SeqCst);
+
+                if let Some(ids) = params.get("event_ids") {
+                    chunks_handler.lock().await.push(ids.split(',').count());
+                    let body = serde_json::json!({"code": 200, "next_cursor": 0, "events": []});
+                    return (StatusCode::OK, body.to_string()).into_response();
+                }
+
+                // Always repeat cursor 92 to verify repeated-cursor guard halts pagination.
+                let body = serde_json::json!({
+                    "code": 200,
+                    "next_cursor": 92,
+                    "events": [event0],
+                });
+                (StatusCode::OK, body.to_string()).into_response()
+            }
+        }),
+    );
+
+    let base_url = spawn_server(router).await;
+    let client =
+        LighterHttpClient::new(LighterEnvironment::Testnet, Some(base_url), 10, None).unwrap();
+
+    // Mutually exclusive event_ids and market_ids rejected without any HTTP call.
+    let err = client
+        .request_events(&LighterEventsQuery {
+            event_ids: vec![92],
+            market_ids: vec![4331],
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains("mutually exclusive"));
+
+    // Non-positive market_id rejected without any HTTP call.
+    let recovery_err = client
+        .request_binary_option_instruments_by_market_ids(&[0])
+        .await
+        .unwrap_err();
+    assert!(recovery_err.to_string().contains("must be positive"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // Chunks event_ids above 50 into [50, 15].
+    let event_ids: Vec<i64> = (1..=65).collect();
+
+    let chunked = client
+        .request_events(&LighterEventsQuery {
+            event_ids,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(chunked.is_empty());
+    assert_eq!(
+        *seen_event_chunks.lock().await,
+        vec![LIGHTER_EVENTS_MAX_IDS, 15]
+    );
+
+    // Repeated cursor stops after 2 requests and deduplicates returned events.
+    calls.store(0, Ordering::SeqCst);
+    let events = client
+        .request_events(&LighterEventsQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event_id, 92);
 }

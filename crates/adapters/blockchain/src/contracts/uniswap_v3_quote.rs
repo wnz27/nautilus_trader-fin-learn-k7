@@ -60,8 +60,8 @@ sol! {
     }
 }
 
-/// Exact normalized result returned by one QuoterV2 single-pool call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Exact normalized result returned by one `QuoterV2` single-pool call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UniswapV3Quote {
     pub amount: U256,
     pub sqrt_price_x96_after: U160,

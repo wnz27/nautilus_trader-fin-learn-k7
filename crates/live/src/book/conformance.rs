@@ -41,7 +41,7 @@ use nautilus_model::{
 use rust_decimal::Decimal;
 
 /// A batch or book state that breaks the order book stream contract.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BookContractViolation {
     /// The batch does not end with an `F_LAST` delta.
     MissingLast,
@@ -250,6 +250,7 @@ impl CheckedBook {
     ) -> Result<(), BookContractViolation> {
         let snapshot = group[0].action == BookAction::Clear;
         let sequence = group[group.len() - 1].sequence;
+
         if group
             .iter()
             .any(|delta| RecordFlag::F_SNAPSHOT.matches(delta.flags) != snapshot)

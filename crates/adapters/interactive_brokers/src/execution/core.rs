@@ -151,9 +151,9 @@ pub struct InteractiveBrokersExecutionClient {
     pub(super) ib_account: Ustr,
     /// Instrument provider.
     pub(super) instrument_provider: Arc<InteractiveBrokersInstrumentProvider>,
-    /// Connection state.
-    pub(super) is_connected: Arc<AtomicBool>,
-    /// IB API client (shared per host/port/client_id when both data and execution connect).
+    /// Session flag shared with the client's background tasks.
+    pub(super) session_established: Arc<AtomicBool>,
+    /// IB API client (shared per `host/port/client_id` when both data and execution connect).
     pub(super) ib_client: Option<SharedClientHandle>,
     instrument_subscription: Option<InstrumentSubscription>,
     /// Tasks serving execution commands.
@@ -319,6 +319,8 @@ impl OrderTracker {
 
 #[derive(Clone, Copy)]
 pub(super) struct SpreadFillContext<'a> {
+    pub(super) order_id: i32,
+    pub(super) venue_order_id: VenueOrderId,
     pub(super) client_order_id: ClientOrderId,
     pub(super) spread_instrument_id: InstrumentId,
     pub(super) commission: f64,
@@ -395,25 +397,34 @@ pub(super) struct PendingModifyValues {
     pub(super) trail_stop_price: Option<f64>,
 }
 
+const AMENDMENT_TOLERANCE: f64 = 1e-9;
+
 impl PendingModifyValues {
-    pub(super) fn matches(&self, order: &ibapi::orders::Order) -> bool {
-        const EPS: f64 = 1e-9;
-        let approx = |a: f64, b: f64| (a - b).abs() <= EPS;
+    pub(super) fn matches(&self, order: &ibapi::orders::Order, size_increment: Quantity) -> bool {
+        let quantity_matches = self.total_quantity.is_none_or(|requested| {
+            let reported = order.total_quantity;
+            let scale = requested.abs().max(reported.abs());
+            let tolerance = AMENDMENT_TOLERANCE + 8.0 * f64::EPSILON * scale;
+
+            // Cap the rounding allowance to distinguish adjacent valid order sizes
+            let tolerance = tolerance.min(size_increment.as_f64() * 0.5);
+            (requested - reported).abs() <= tolerance
+        });
 
         let reflects = |requested: Option<f64>, reported: Option<f64>| {
             requested.is_none_or(|requested| {
-                reported.is_some_and(|reported| approx(requested, reported))
+                reported.is_some_and(|reported| (requested - reported).abs() <= AMENDMENT_TOLERANCE)
             })
         };
 
-        reflects(self.total_quantity, Some(order.total_quantity))
+        quantity_matches
             && reflects(self.limit_price, order.limit_price)
             && reflects(self.aux_price, order.aux_price)
             && reflects(self.trail_stop_price, order.trail_stop_price)
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum IbOrderSelector {
     OrderId(i32),
     PermId(i64),
@@ -458,7 +469,10 @@ impl Debug for InteractiveBrokersExecutionClient {
             .field("core", &self.core)
             .field("config", &self.config)
             .field("instrument_provider", &self.instrument_provider)
-            .field("is_connected", &self.is_connected.load(Ordering::Relaxed))
+            .field(
+                "session_established",
+                &self.session_established.load(Ordering::Relaxed),
+            )
             .field("ib_client", &self.ib_client.is_some())
             .finish_non_exhaustive()
     }
@@ -493,7 +507,7 @@ impl InteractiveBrokersExecutionClient {
             config,
             ib_account,
             instrument_provider,
-            is_connected: Arc::new(AtomicBool::new(false)),
+            session_established: Arc::new(AtomicBool::new(false)),
             ib_client: None,
             instrument_subscription: None,
             pending_tasks,
@@ -955,8 +969,8 @@ impl InteractiveBrokersExecutionClient {
     fn begin_task_shutdown(&self) {
         self.pending_tasks.begin_shutdown();
         self.session_tasks.begin_shutdown();
-        self.is_connected.store(false, Ordering::Release);
-        self.core.set_disconnected();
+        self.session_established.store(false, Ordering::Release);
+        self.core.clear_session_established();
     }
 
     async fn finish_tasks(&self) -> anyhow::Result<()> {
@@ -991,8 +1005,8 @@ impl InteractiveBrokersExecutionClient {
         self.begin_task_shutdown();
         self.ib_client = None;
         let tasks_result = self.finish_tasks().await;
-        self.is_connected.store(false, Ordering::Release);
-        self.core.set_disconnected();
+        self.session_established.store(false, Ordering::Release);
+        self.core.clear_session_established();
         tasks_result
     }
 
@@ -1024,7 +1038,7 @@ impl InteractiveBrokersExecutionClient {
 #[async_trait::async_trait(?Send)]
 impl ExecutionClient for InteractiveBrokersExecutionClient {
     fn is_connected(&self) -> bool {
-        self.is_connected.load(Ordering::Relaxed)
+        self.session_established.load(Ordering::Relaxed)
     }
 
     fn client_id(&self) -> ClientId {
@@ -1043,6 +1057,11 @@ impl ExecutionClient for InteractiveBrokersExecutionClient {
     // contract transformation remains the authority for actual venue support.
     fn handles_order_venue(&self, _venue: Venue) -> bool {
         true
+    }
+
+    fn provides_bulk_position_coverage(&self, instrument_id: InstrumentId) -> bool {
+        self.instrument_provider
+            .has_position_report_coverage(instrument_id)
     }
 
     fn on_instrument(&mut self, instrument: InstrumentAny) {
@@ -1177,7 +1196,7 @@ impl ExecutionClient for InteractiveBrokersExecutionClient {
     async fn connect(&mut self) -> anyhow::Result<()> {
         self.subscribe_instruments();
 
-        if self.is_connected.load(Ordering::Relaxed)
+        if self.session_established.load(Ordering::Relaxed)
             && self.session_tasks.is_open()
             && self.pending_tasks.is_open()
         {
@@ -1243,7 +1262,7 @@ impl ExecutionClient for InteractiveBrokersExecutionClient {
         let session_result = async {
 
         log::debug!("Preloading cached instruments for execution client");
-        self.preload_cached_instruments(client.as_ref()).await;
+        self.preload_cached_instruments(client.as_ref()).await?;
 
         // Get initial next order ID (uses self.ib_client internally)
         log::debug!("Requesting next valid IB order ID");
@@ -1377,8 +1396,8 @@ impl ExecutionClient for InteractiveBrokersExecutionClient {
             return Err(e);
         }
 
-        self.is_connected.store(true, Ordering::Relaxed);
-        self.core.set_connected();
+        self.session_established.store(true, Ordering::Relaxed);
+        self.core.set_session_established();
         setup_guard.disarm();
 
         tracing::info!("Connected Interactive Brokers execution client");
@@ -1386,7 +1405,7 @@ impl ExecutionClient for InteractiveBrokersExecutionClient {
     }
 
     async fn disconnect(&mut self) -> anyhow::Result<()> {
-        if !self.is_connected.load(Ordering::Relaxed)
+        if !self.session_established.load(Ordering::Relaxed)
             && self.ib_client.is_none()
             && self.session_tasks.is_open()
             && self.session_tasks.is_empty()
@@ -1523,7 +1542,7 @@ impl ExecutionClient for InteractiveBrokersExecutionClient {
 
         let report_client = self.report_client()?;
         let (order_evidence, fill_evidence, position_reports) = tokio::try_join!(
-            report_client.generate_order_evidence(&order_cmd),
+            report_client.generate_mass_order_evidence(&order_cmd),
             report_client.generate_fill_evidence(fill_cmd),
             self.generate_position_status_reports(&position_cmd),
         )?;
@@ -2352,6 +2371,7 @@ impl InteractiveBrokersExecutionClient {
         let OrderEvidence {
             reports: mut order_reports,
             open_order_ids,
+            skipped_completed_orders_in_window,
         } = order_evidence;
         let deferred_orders = fill_evidence.orders_missing_commission();
         if !deferred_orders.is_empty() {
@@ -2369,8 +2389,13 @@ impl InteractiveBrokersExecutionClient {
 
             // PositionMultiEnd confirms coverage, including contracts omitted because they are flat
             for &instrument_id in positions_affected.difference(&reported_instruments) {
-                let report = context.flat_position_report(instrument_id, ts_now);
-                position_reports.push(report);
+                if self
+                    .instrument_provider
+                    .has_position_report_coverage(instrument_id)
+                {
+                    let report = context.flat_position_report(instrument_id, ts_now);
+                    position_reports.push(report);
+                }
             }
 
             tracing::warn!(
@@ -2397,12 +2422,16 @@ impl InteractiveBrokersExecutionClient {
             ts_now,
             Some(UUID4::new()),
         );
+
         // IB `reqExecutions` and completed orders are session-scoped, so without a
         // configured lookback the actual venue bound is unknown and the report set
-        // cannot be claimed complete. Nor can it when an order was deferred.
+        // cannot be claimed complete. Deferred orders and skipped completed orders
+        // inside the lookback also make it incomplete.
         mass_status.set_report_window(
             start,
-            start.is_some() && fill_evidence.missing_commissions.is_empty(),
+            start.is_some()
+                && fill_evidence.missing_commissions.is_empty()
+                && !skipped_completed_orders_in_window,
         );
 
         parse::fill_missing_avg_px(&mut order_reports, &fill_evidence.reports);
@@ -2489,7 +2518,7 @@ impl InteractiveBrokersExecutionClient {
     }
 
     fn is_ready_for_order_request(&self) -> bool {
-        if !self.is_connected.load(Ordering::Relaxed) {
+        if !self.session_established.load(Ordering::Relaxed) {
             return false;
         }
 

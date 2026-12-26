@@ -231,8 +231,8 @@ pub struct BinanceFuturesUsdSymbol {
     pub symbol: Ustr,
     /// Trading pair (e.g., "BTCUSDT").
     pub pair: Ustr,
-    /// Contract type (PERPETUAL, TRADIFI_PERPETUAL, CURRENT_MONTH, NEXT_MONTH,
-    /// CURRENT_QUARTER, NEXT_QUARTER).
+    /// Contract type (PERPETUAL, `TRADIFI_PERPETUAL`, `CURRENT_MONTH`, `NEXT_MONTH`,
+    /// `CURRENT_QUARTER`, `NEXT_QUARTER`).
     pub contract_type: String,
     /// Delivery date timestamp.
     pub delivery_date: i64,
@@ -305,11 +305,11 @@ pub struct BinanceFuturesCoinExchangeInfo {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BinanceFuturesCoinSymbol {
-    /// Symbol name (e.g., "BTCUSD_PERP").
+    /// Symbol name (e.g., `"BTCUSD_PERP"`).
     pub symbol: Ustr,
     /// Trading pair (e.g., "BTCUSD").
     pub pair: Ustr,
-    /// Contract type (PERPETUAL, CURRENT_QUARTER, NEXT_QUARTER).
+    /// Contract type (PERPETUAL, `CURRENT_QUARTER`, `NEXT_QUARTER`).
     pub contract_type: String,
     /// Delivery date timestamp.
     pub delivery_date: i64,
@@ -742,7 +742,7 @@ pub struct BinanceIncomeRecord {
     /// Symbol name (may be empty for transfers).
     #[serde(default)]
     pub symbol: Option<Ustr>,
-    /// Income type (e.g., FUNDING_FEE, COMMISSION).
+    /// Income type (e.g., `FUNDING_FEE`, COMMISSION).
     pub income_type: BinanceIncomeType,
     /// Income amount.
     pub income: String,
@@ -1085,7 +1085,7 @@ pub struct BinanceFuturesOrder {
     /// Trailing callback rate.
     #[serde(default)]
     pub price_rate: Option<String>,
-    /// Working type (CONTRACT_PRICE or MARK_PRICE).
+    /// Working type (`CONTRACT_PRICE` or `MARK_PRICE`).
     #[serde(default)]
     pub working_type: Option<BinanceWorkingType>,
     /// Whether price protection is enabled.
@@ -1312,22 +1312,13 @@ impl BinanceUserTrade {
             LiquiditySide::Taker
         };
 
+        let commission = parse_futures_fill_commission(
+            self.commission.as_deref(),
+            self.commission_asset.as_deref(),
+            bnfcr_currency,
+        )?;
         let last_qty: Decimal = self.qty.parse().context("invalid qty")?;
         let last_px: Decimal = self.price.parse().context("invalid price")?;
-
-        let commission_currency = self
-            .commission_asset
-            .as_ref()
-            .map_or(bnfcr_currency, |asset| {
-                normalize_futures_asset(asset, bnfcr_currency)
-            });
-        let commission = match self.commission.as_ref() {
-            Some(raw) => {
-                let decimal = parse_required_decimal(raw, "commission")?;
-                Money::from_decimal(decimal, commission_currency)?
-            }
-            None => Money::zero(commission_currency),
-        };
 
         Ok(FillReport::new(
             account_id,
@@ -1346,6 +1337,28 @@ impl BinanceUserTrade {
             Some(UUID4::new()),
         ))
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid Binance Futures fill commission: {0}")]
+pub(crate) struct BinanceFuturesFillCommissionError(#[source] pub(crate) anyhow::Error);
+
+pub(crate) fn parse_futures_fill_commission(
+    amount: Option<&str>,
+    asset: Option<&str>,
+    bnfcr_currency: Currency,
+) -> anyhow::Result<Money> {
+    let currency = asset.map_or(bnfcr_currency, |asset| {
+        normalize_futures_asset(asset, bnfcr_currency)
+    });
+
+    let Some(amount) = amount else {
+        return Ok(Money::zero(currency));
+    };
+
+    parse_required_decimal(amount, "commission")
+        .and_then(|amount| Ok(Money::from_decimal(amount, currency)?))
+        .map_err(|e| BinanceFuturesFillCommissionError(e).into())
 }
 
 /// Result of a single order in a batch operation.
@@ -1373,7 +1386,7 @@ pub struct BatchOrderError {
 }
 
 /// Listen key response from user data stream endpoints.
-#[derive(Debug, Clone, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Debug, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
 pub struct ListenKeyResponse {
     /// The listen key for WebSocket user data stream.
@@ -1390,8 +1403,8 @@ impl ListenKeyResponse {
 
 /// Algo order response from Binance Futures Algo Service API.
 ///
-/// Algo orders are conditional orders (STOP_MARKET, STOP_LIMIT, TAKE_PROFIT,
-/// TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET) that are managed by Binance's
+/// Algo orders are conditional orders (`STOP_MARKET`, `STOP_LIMIT`, `TAKE_PROFIT`,
+/// `TAKE_PROFIT_MARKET`, `TRAILING_STOP_MARKET`) that are managed by Binance's
 /// Algo Service rather than the traditional order matching engine.
 ///
 /// # References
@@ -1406,7 +1419,7 @@ pub struct BinanceFuturesAlgoOrder {
     pub client_algo_id: String,
     /// Algo type (currently only `Conditional` is supported).
     pub algo_type: BinanceAlgoType,
-    /// Order type (STOP_MARKET, STOP, TAKE_PROFIT, TAKE_PROFIT_MARKET, TRAILING_STOP_MARKET).
+    /// Order type (`STOP_MARKET`, STOP, `TAKE_PROFIT`, `TAKE_PROFIT_MARKET`, `TRAILING_STOP_MARKET`).
     #[serde(rename = "orderType", alias = "type")]
     pub order_type: BinanceFuturesOrderType,
     /// Trading symbol.
@@ -1428,10 +1441,10 @@ pub struct BinanceFuturesAlgoOrder {
     /// Trigger price for the conditional order.
     #[serde(default)]
     pub trigger_price: Option<String>,
-    /// Limit price (for STOP/TAKE_PROFIT limit orders).
+    /// Limit price (for `STOP/TAKE_PROFIT` limit orders).
     #[serde(default)]
     pub price: Option<String>,
-    /// Working type for trigger price calculation (CONTRACT_PRICE or MARK_PRICE).
+    /// Working type for trigger price calculation (`CONTRACT_PRICE` or `MARK_PRICE`).
     #[serde(default)]
     pub working_type: Option<BinanceWorkingType>,
     /// Close all position flag.
@@ -1443,10 +1456,10 @@ pub struct BinanceFuturesAlgoOrder {
     /// Reduce-only flag.
     #[serde(default)]
     pub reduce_only: Option<bool>,
-    /// Activation price for TRAILING_STOP_MARKET orders.
+    /// Activation price for `TRAILING_STOP_MARKET` orders.
     #[serde(default)]
     pub activate_price: Option<String>,
-    /// Callback rate for TRAILING_STOP_MARKET orders (0.1 to 10, where 1 = 1%).
+    /// Callback rate for `TRAILING_STOP_MARKET` orders (0.1 to 10, where 1 = 1%).
     #[serde(default)]
     pub callback_rate: Option<String>,
     /// Good till date in milliseconds.

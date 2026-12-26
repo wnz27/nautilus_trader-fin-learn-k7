@@ -130,6 +130,7 @@ impl KrakenSpotAddOrderParamsBuilder {
                     .to_string(),
             );
         }
+
         Ok(())
     }
 }
@@ -283,7 +284,7 @@ pub struct KrakenSpotEditOrderParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub txid: Option<String>,
 
-    /// Client order ID of the order to edit. Note: Not supported by Kraken EditOrder.
+    /// Client order ID of the order to edit. Note: Not supported by Kraken `EditOrder`.
     #[builder(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cl_ord_id: Option<String>,

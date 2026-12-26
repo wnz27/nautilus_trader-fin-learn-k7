@@ -112,6 +112,7 @@ impl FaultProxy {
             dst::task::spawn(async move {
                 loop {
                     let (adapter, _) = listener.accept().await.expect("proxy accepts");
+
                     dst::task::spawn(relay_lines(adapter, Arc::clone(&state), 0));
                 }
             })
@@ -279,7 +280,7 @@ impl FaultProxy {
 }
 
 /// A proxied endpoint.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Route {
     /// Name used in counters and report fields.
     pub(crate) name: &'static str,
@@ -301,7 +302,7 @@ impl Route {
 }
 
 /// The kind of book frame a fault rule applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrameKind {
     /// A frame that replaces the book.
     Snapshot,
@@ -310,7 +311,7 @@ pub(crate) enum FrameKind {
 }
 
 /// A venue message as the venue's wire handling classifies it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Upstream {
     /// A book frame for the book with this fault key.
     Book { key: String, kind: FrameKind },
@@ -374,7 +375,7 @@ pub(crate) trait LineStream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> LineStream for T {}
 
 /// Fault rules and counters for one book.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "each flag is an independent rule a scenario sets"
@@ -448,6 +449,7 @@ async fn relay(mut socket: WebSocket, state: Arc<ProxyState>, index: usize, head
     let mut wire = state.codec.open(route, number);
     let mut held = VecDeque::<(String, Message)>::new();
     let mut release = state.release.subscribe();
+
     'relay: loop {
         state.thaw().await;
 
@@ -907,6 +909,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new().route("/venue", get(handler));
+
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
         TestVenue {
@@ -1220,6 +1223,7 @@ mod tests {
         let venue = start_venue().await;
         let proxy = start_proxy(&venue.url).await;
         let mut client = connect(&proxy).await;
+
         if queued {
             proxy.fault("A").hold = true;
             send(&venue, &[frame("A", "update", 1)]);

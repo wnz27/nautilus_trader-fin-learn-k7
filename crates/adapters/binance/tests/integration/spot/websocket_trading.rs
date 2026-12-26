@@ -91,7 +91,7 @@ impl Default for TestServerState {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum WsCommandKind {
     Place,
     Cancel,
@@ -123,7 +123,7 @@ fn write_var_data(buf: &mut Vec<u8>, data: &[u8]) {
     buf.extend_from_slice(data);
 }
 
-/// Build a WebSocketResponse envelope with the given status, request ID, and result payload.
+/// Build a `WebSocketResponse` envelope with the given status, request ID, and result payload.
 fn build_ws_response_envelope(status: u16, request_id: &str, result: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(256);
 
@@ -152,7 +152,7 @@ fn build_ws_response_envelope(status: u16, request_id: &str, result: &[u8]) -> V
     buf
 }
 
-/// Build a mock NewOrderFull SBE response.
+/// Build a mock `NewOrderFull` SBE response.
 fn build_new_order_full_response(order_id: u64, client_order_id: &str, symbol: &str) -> Vec<u8> {
     // Simplified mock - just enough to be parsed
     let mut buf = Vec::new();
@@ -834,12 +834,13 @@ async fn test_connection_failure_invalid_url() {
 }
 
 #[rstest]
-#[case(WsCommandKind::Place)]
-#[case(WsCommandKind::Cancel)]
-#[case(WsCommandKind::Modify)]
+#[case::place(WsCommandKind::Place, true)]
+#[case::cancel(WsCommandKind::Cancel, true)]
+#[case::atomic_modify(WsCommandKind::Modify, false)]
 #[tokio::test]
-async fn test_command_send_failure_emits_request_failed_not_rejection(
+async fn test_command_send_failure_reports_delivery_outcome(
     #[case] command_kind: WsCommandKind,
+    #[case] not_sent: bool,
 ) {
     let signal = Arc::new(AtomicBool::new(false));
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -913,13 +914,16 @@ async fn test_command_send_failure_emits_request_failed_not_rejection(
         .await
         .expect("Timed out waiting for handler message");
 
-    match msg {
-        Some(BinanceSpotWsTradingMessage::RequestFailed { request_id, msg }) => {
-            assert_eq!(request_id, expected_request_id);
-            assert!(msg.contains("WebSocket not connected"));
+    let (request_id, reason) = match (not_sent, msg) {
+        (true, Some(BinanceSpotWsTradingMessage::RequestNotSent { request_id, msg }))
+        | (false, Some(BinanceSpotWsTradingMessage::RequestFailed { request_id, msg })) => {
+            (request_id, msg)
         }
-        other => panic!("Expected RequestFailed, was {other:?}"),
-    }
+        (_, other) => panic!("Unexpected command send outcome: {other:?}"),
+    };
+
+    assert_eq!(request_id, expected_request_id);
+    assert_eq!(reason, "Connection error: WebSocket not connected");
 
     cmd_tx
         .send(BinanceSpotWsTradingCommand::Disconnect)

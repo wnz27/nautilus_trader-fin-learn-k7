@@ -36,14 +36,14 @@ use crate::common::{
 };
 
 /// Response wrapper for listing products.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct ProductsResponse {
     pub products: Vec<Product>,
     pub num_products: Option<i64>,
 }
 
 /// Coinbase product (trading pair).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Product {
     pub product_id: Ustr,
     pub price: String,
@@ -98,7 +98,7 @@ pub struct Product {
 }
 
 /// FCM trading session details for futures products.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct FcmTradingSessionDetails {
     pub is_session_open: bool,
     pub open_time: String,
@@ -112,14 +112,14 @@ pub struct FcmTradingSessionDetails {
 }
 
 /// Maintenance window for FCM sessions.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct MaintenanceWindow {
     pub start_time: String,
     pub end_time: String,
 }
 
 /// Future product details.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct FutureProductDetails {
     pub venue: Ustr,
     pub contract_code: Ustr,
@@ -129,6 +129,7 @@ pub struct FutureProductDetails {
     pub group_description: String,
     pub contract_expiry_timezone: String,
     pub group_short_description: String,
+    #[serde(deserialize_with = "deserialize_risk_managed_by_or_unknown")]
     pub risk_managed_by: CoinbaseRiskManagedBy,
     pub contract_expiry_type: CoinbaseContractExpiryType,
     #[serde(default)]
@@ -159,7 +160,7 @@ pub struct FutureProductDetails {
 }
 
 /// Perpetual contract details.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct PerpetualDetails {
     #[serde(default)]
     pub open_interest: String,
@@ -169,14 +170,24 @@ pub struct PerpetualDetails {
     pub funding_time: Option<String>,
 }
 
+fn deserialize_risk_managed_by_or_unknown<'de, D>(
+    deserializer: D,
+) -> Result<CoinbaseRiskManagedBy, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    Ok(value.parse().unwrap_or(CoinbaseRiskManagedBy::Unknown))
+}
+
 /// Response wrapper for candles.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CandlesResponse {
     pub candles: Vec<Candle>,
 }
 
 /// OHLCV candle data.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Candle {
     pub start: String,
     pub low: String,
@@ -187,7 +198,7 @@ pub struct Candle {
 }
 
 /// Response wrapper for ticker/market trades.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct TickerResponse {
     pub trades: Vec<Trade>,
     pub best_bid: String,
@@ -195,7 +206,7 @@ pub struct TickerResponse {
 }
 
 /// A single trade execution.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Trade {
     pub trade_id: String,
     pub product_id: Ustr,
@@ -212,7 +223,7 @@ pub struct Trade {
 }
 
 /// Response wrapper for the product order book.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct ProductBookResponse {
     pub pricebook: PriceBook,
     #[serde(default)]
@@ -226,7 +237,7 @@ pub struct ProductBookResponse {
 }
 
 /// Order book price levels.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct PriceBook {
     pub product_id: Ustr,
     pub bids: Vec<BookLevel>,
@@ -235,20 +246,20 @@ pub struct PriceBook {
 }
 
 /// A single price level in the order book.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct BookLevel {
     pub price: String,
     pub size: String,
 }
 
 /// Response wrapper for best bid/ask.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct BestBidAskResponse {
     pub pricebooks: Vec<BestBidAsk>,
 }
 
 /// Best bid/ask for a single product.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct BestBidAsk {
     pub product_id: Ustr,
     pub bids: Vec<BookLevel>,
@@ -258,7 +269,7 @@ pub struct BestBidAsk {
 }
 
 /// Response wrapper for listing accounts.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct AccountsResponse {
     pub accounts: Vec<Account>,
     #[serde(default)]
@@ -270,7 +281,7 @@ pub struct AccountsResponse {
 }
 
 /// Coinbase account.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Account {
     pub uuid: String,
     pub name: String,
@@ -297,7 +308,7 @@ pub struct Account {
 }
 
 /// Balance amount.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Balance {
     #[serde(deserialize_with = "deserialize_decimal_from_str")]
     pub value: Decimal,
@@ -305,7 +316,7 @@ pub struct Balance {
 }
 
 /// Response for creating an order.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CreateOrderResponse {
     pub success: bool,
     #[serde(default)]
@@ -319,7 +330,7 @@ pub struct CreateOrderResponse {
 }
 
 /// Successful order creation details.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct OrderSuccessResponse {
     pub order_id: String,
     pub product_id: Ustr,
@@ -328,7 +339,7 @@ pub struct OrderSuccessResponse {
 }
 
 /// Order creation error details.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct OrderErrorResponse {
     pub error: String,
     pub message: String,
@@ -340,13 +351,13 @@ pub struct OrderErrorResponse {
 }
 
 /// Response for batch cancel.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CancelOrdersResponse {
     pub results: Vec<CancelResult>,
 }
 
 /// Response for editing an order via `/orders/edit`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct EditOrderResponse {
     pub success: bool,
     #[serde(default)]
@@ -354,7 +365,7 @@ pub struct EditOrderResponse {
 }
 
 /// A single edit error entry returned by `/orders/edit`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct EditOrderError {
     #[serde(default)]
     pub edit_failure_reason: String,
@@ -363,7 +374,7 @@ pub struct EditOrderError {
 }
 
 /// Result for a single order cancellation.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CancelResult {
     pub success: bool,
     #[serde(default)]
@@ -372,13 +383,13 @@ pub struct CancelResult {
 }
 
 /// Response wrapper for a single order lookup.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct OrderResponse {
     pub order: Order,
 }
 
 /// Response wrapper for an orders list query.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct OrdersListResponse {
     pub orders: Vec<Order>,
     #[serde(default)]
@@ -399,7 +410,7 @@ pub struct OrdersListResponse {
 /// [`crate::http::query::OrderConfiguration`] and tolerate failures. Keeping
 /// the wire shape permissive prevents a single unknown variant from failing
 /// the entire batch response.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Order {
     pub order_id: String,
     pub product_id: Ustr,
@@ -473,13 +484,13 @@ pub struct Order {
 }
 
 /// Response for `GET /api/v3/brokerage/cfm/balance_summary`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmBalanceSummaryResponse {
     pub balance_summary: CfmBalanceSummary,
 }
 
 /// Coinbase FCM (futures) balance summary.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmBalanceSummary {
     pub futures_buying_power: CfmAmount,
     pub total_usd_balance: CfmAmount,
@@ -505,7 +516,7 @@ pub struct CfmBalanceSummary {
 /// REST returns FCM money fields as `{value: "...", currency: "USD"}`; the
 /// scalar-only WebSocket form is covered by
 /// [`crate::websocket::messages::WsFcmBalanceSummary`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmAmount {
     #[serde(deserialize_with = "deserialize_decimal_from_str")]
     pub value: Decimal,
@@ -513,7 +524,7 @@ pub struct CfmAmount {
 }
 
 /// Margin window breakdown inside an FCM balance summary.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmMarginWindowMeasure {
     pub margin_window_type: crate::common::enums::CoinbaseMarginWindowType,
     pub margin_level: crate::common::enums::CoinbaseMarginLevel,
@@ -526,19 +537,19 @@ pub struct CfmMarginWindowMeasure {
 }
 
 /// Response for `GET /api/v3/brokerage/cfm/positions`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmPositionsResponse {
     pub positions: Vec<CfmPosition>,
 }
 
 /// Response for `GET /api/v3/brokerage/cfm/positions/{product_id}`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmPositionResponse {
     pub position: CfmPosition,
 }
 
 /// Position on the Coinbase FCM venue.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct CfmPosition {
     pub product_id: Ustr,
     #[serde(default)]
@@ -569,7 +580,7 @@ pub struct CfmPosition {
 }
 
 /// Response for listing fills.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct FillsResponse {
     pub fills: Vec<Fill>,
     #[serde(default)]
@@ -577,7 +588,7 @@ pub struct FillsResponse {
 }
 
 /// A single fill (trade execution).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Fill {
     pub entry_id: String,
     pub trade_id: String,
@@ -604,6 +615,7 @@ mod tests {
 
     use rstest::rstest;
     use rust_decimal::Decimal;
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::common::{consts::ORDER_CONFIG_LIMIT_GTC, testing::load_test_fixture};
@@ -642,6 +654,59 @@ mod tests {
             CoinbaseProductType::Future
         );
         assert!(response.products[0].fcm_trading_session_details.is_some());
+    }
+
+    #[rstest]
+    fn test_deserialize_products_with_unknown_metadata() {
+        let fixture = load_test_fixture("http_products_future.json");
+        let mut payload: Value = serde_json::from_str(&fixture).unwrap();
+        let product = &mut payload["products"][0];
+        product["product_venue"] = json!("NEW_VENUE");
+        let session = &mut product["fcm_trading_session_details"];
+        session["session_state"] = json!("FCM_TRADING_SESSION_STATE_CLOSE");
+        session["closed_reason"] = json!("FCM_TRADING_SESSION_CLOSED_REASON_REGULAR_MARKET_CLOSE");
+        let details = &mut product["future_product_details"];
+        details["risk_managed_by"] = json!("MANAGED_BY_NEW_OWNER");
+        details["futures_asset_type"] = json!("FUTURES_ASSET_TYPE_INDICES");
+
+        let response: ProductsResponse = serde_json::from_value(payload).unwrap();
+
+        assert_eq!(response.products.len(), 2);
+        let product = &response.products[0];
+        assert_eq!(product.product_id, "BIP-20DEC30-CDE");
+        assert_eq!(product.product_venue, Some(CoinbaseProductVenue::Other));
+        let session = product.fcm_trading_session_details.as_ref().unwrap();
+        assert_eq!(
+            session.session_state,
+            CoinbaseFcmTradingSessionState::Unknown
+        );
+        assert_eq!(
+            session.closed_reason,
+            CoinbaseFcmTradingSessionClosedReason::Other
+        );
+        let details = product.future_product_details.as_ref().unwrap();
+        assert_eq!(details.risk_managed_by, CoinbaseRiskManagedBy::Unknown);
+        assert_eq!(
+            details.futures_asset_type,
+            Some(CoinbaseFuturesAssetType::Other)
+        );
+        assert_eq!(response.products[1].product_id, "BIT-24APR26-CDE");
+    }
+
+    #[rstest]
+    fn test_deserialize_products_rejects_unknown_contract_expiry_type() {
+        let fixture = load_test_fixture("http_products_future.json");
+        let mut payload: Value = serde_json::from_str(&fixture).unwrap();
+        payload["products"][0]["future_product_details"]["contract_expiry_type"] =
+            json!("NEW_CONTRACT_EXPIRY_TYPE");
+
+        let error = serde_json::from_value::<ProductsResponse>(payload).unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .starts_with("unknown variant `NEW_CONTRACT_EXPIRY_TYPE`")
+        );
     }
 
     #[rstest]
@@ -868,6 +933,14 @@ mod tests {
         assert!(!details.contract_code.is_empty());
         assert!(!details.contract_size.is_empty());
         assert_eq!(details.risk_managed_by, CoinbaseRiskManagedBy::ManagedByFcm);
+        assert_eq!(
+            details.futures_asset_type,
+            Some(CoinbaseFuturesAssetType::Crypto)
+        );
+        assert_eq!(
+            details.contract_expiry_type,
+            CoinbaseContractExpiryType::Expiring
+        );
     }
 
     #[rstest]

@@ -20,7 +20,7 @@ use serde_json::Value;
 use strum::EnumIter;
 
 /// Predictions WebSocket channels; subscription support is validated separately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KalshiChannel {
     OrderbookDelta,
@@ -43,7 +43,7 @@ pub enum KalshiChannel {
 ///
 /// An empty market list selects the channel's global stream where supported.
 /// Order books always request YES-leg pricing. Ticker subscriptions request initial snapshots.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KalshiSubscription {
     pub channel: KalshiChannel,
     pub market_tickers: Vec<String>,
@@ -98,7 +98,7 @@ impl KalshiSubscription {
 }
 
 /// Supported updates to an existing Predictions subscription.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KalshiUpdateAction {
     AddMarkets,
@@ -107,14 +107,14 @@ pub enum KalshiUpdateAction {
 }
 
 /// A client command with a nonzero session-unique correlation ID.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct KalshiCommand {
     pub id: u64,
     #[serde(flatten)]
     pub operation: KalshiOperation,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "cmd", content = "params", rename_all = "snake_case")]
 pub(crate) enum KalshiOperation {
     Subscribe {
@@ -142,7 +142,7 @@ pub(crate) enum KalshiOperation {
 ///
 /// Data payloads retain the provider's decimal strings and optional fields unchanged.
 /// The handler validates channel and subscription ownership before emitting them.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KalshiWsMessage {
     Subscribed {
@@ -175,6 +175,7 @@ pub enum KalshiWsMessage {
     MarketLifecycleV2(KalshiDataMessage),
     EventLifecycle(KalshiDataMessage),
     EventFeeUpdate(KalshiDataMessage),
+    EventFinalized(KalshiDataMessage),
     UserOrder(KalshiDataMessage),
     MultivariateMarketLifecycle(KalshiDataMessage),
     OrderGroupUpdates(KalshiDataMessage),
@@ -203,27 +204,27 @@ pub enum KalshiWsMessage {
 }
 
 /// A confirmed channel and its server subscription ID.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KalshiSubscribed {
     pub channel: KalshiChannel,
     pub sid: u64,
 }
 
 /// The authoritative market filter after a subscription update.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KalshiUpdated {
     pub market_tickers: Vec<String>,
 }
 
 /// A protocol error; codes 10 and 25 terminate the affected channel.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct KalshiServerError {
     pub code: u32,
     pub msg: String,
 }
 
 /// A channel payload with the identity needed for downstream sequence validation.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct KalshiDataMessage {
     pub id: Option<u64>,
     pub sid: u64,
@@ -250,7 +251,8 @@ impl KalshiWsMessage {
             Self::MarketPosition(data) => Some((KalshiChannel::MarketPositions, data)),
             Self::MarketLifecycleV2(data)
             | Self::EventLifecycle(data)
-            | Self::EventFeeUpdate(data) => Some((KalshiChannel::MarketLifecycleV2, data)),
+            | Self::EventFeeUpdate(data)
+            | Self::EventFinalized(data) => Some((KalshiChannel::MarketLifecycleV2, data)),
             Self::UserOrder(data) => Some((KalshiChannel::UserOrders, data)),
             Self::MultivariateMarketLifecycle(data) => {
                 Some((KalshiChannel::MultivariateMarketLifecycle, data))
@@ -287,6 +289,25 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
+    use crate::websocket::parse::decode_frame;
+
+    #[rstest]
+    fn event_finalized_decodes_on_market_lifecycle_channel() {
+        let message = decode_frame(include_bytes!("../../test_data/event_finalized.json")).unwrap();
+        let KalshiWsMessage::EventFinalized(data) = &message else {
+            panic!("expected event_finalized frame: {message:?}");
+        };
+
+        assert_eq!(
+            message.data(),
+            Some((KalshiChannel::MarketLifecycleV2, data))
+        );
+        assert_eq!(data.sid, 5);
+        assert_eq!(data.seq, Some(11));
+        assert_eq!(data.sending_ts_ms, Some(1_669_149_841_234));
+        assert_eq!(data.msg["event_ticker"], "KXBTCD-26MAY2018");
+        assert_eq!(data.msg["finalized_ts"], 1_669_149_841);
+    }
 
     #[rstest]
     #[case(KalshiChannel::MultivariateMarketLifecycle)]

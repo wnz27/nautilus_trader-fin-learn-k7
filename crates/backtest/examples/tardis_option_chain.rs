@@ -42,7 +42,7 @@ use nautilus_execution::models::fee::{
 use nautilus_model::{
     data::{
         NautilusDataType, QuoteTick,
-        option_chain::{OptionChainSlice, StrikeRange},
+        option_chain::{OptionChainLegSource, OptionChainSlice, StrikeRange},
     },
     enums::{AccountType, BookType, OmsType, OrderSide, TimeInForce},
     identifiers::{InstrumentId, OptionSeriesId, StrategyId, Venue},
@@ -65,7 +65,7 @@ const DELTA_TOLERANCE: f64 = 0.05;
 const TARGET_STRIKE: Option<&str> = None; // None selects the median strike
 const FEE_MODEL: &str = "capped"; // "capped" or "tiered"
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct OptionMetadata {
     instrument_id: InstrumentId,
     underlying: Ustr,
@@ -74,13 +74,13 @@ struct OptionMetadata {
     strike: Price,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum SelectionMode {
     Delta { target: f64, tolerance: f64 },
     Strike { strike: Price },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct SelectedOption {
     instrument_id: InstrumentId,
     strike: Price,
@@ -138,7 +138,7 @@ impl OptionChainBacktest {
         let mut best: Option<(f64, SelectedOption)> = None;
 
         for (strike, data) in slice.calls.iter().chain(slice.puts.iter()) {
-            let Some(greeks) = data.greeks.as_ref() else {
+            let (Some(quote), Some(greeks)) = (data.quote, data.greeks.as_ref()) else {
                 continue;
             };
             let distance = (greeks.delta.abs() - target).abs();
@@ -146,9 +146,9 @@ impl OptionChainBacktest {
                 continue;
             }
             let selected = SelectedOption {
-                instrument_id: data.quote.instrument_id,
+                instrument_id: quote.instrument_id,
                 strike: *strike,
-                quote: data.quote,
+                quote,
                 delta: Some(greeks.delta),
             };
 
@@ -167,12 +167,16 @@ impl OptionChainBacktest {
     fn select_by_strike(&self, slice: &OptionChainSlice, strike: Price) -> Option<SelectedOption> {
         slice
             .get_call(&strike)
-            .or_else(|| slice.get_put(&strike))
-            .map(|data| SelectedOption {
-                instrument_id: data.quote.instrument_id,
-                strike,
-                quote: data.quote,
-                delta: data.greeks.as_ref().map(|greeks| greeks.delta),
+            .into_iter()
+            .chain(slice.get_put(&strike))
+            .find_map(|data| {
+                let quote = data.quote?;
+                Some(SelectedOption {
+                    instrument_id: quote.instrument_id,
+                    strike,
+                    quote,
+                    delta: data.greeks.as_ref().map(|greeks| greeks.delta),
+                })
             })
     }
 
@@ -232,6 +236,8 @@ impl DataActor for OptionChainBacktest {
             self.series_id,
             self.strike_range.clone(),
             Some(1_000),
+            None,
+            OptionChainLegSource::Quotes,
             None,
             None,
         )?;
@@ -478,12 +484,14 @@ fn first_quoted_contract(slice: &OptionChainSlice) -> Option<SelectedOption> {
         .calls
         .iter()
         .chain(slice.puts.iter())
-        .next()
-        .map(|(strike, data)| SelectedOption {
-            instrument_id: data.quote.instrument_id,
-            strike: *strike,
-            quote: data.quote,
-            delta: data.greeks.as_ref().map(|greeks| greeks.delta),
+        .find_map(|(strike, data)| {
+            let quote = data.quote?;
+            Some(SelectedOption {
+                instrument_id: quote.instrument_id,
+                strike: *strike,
+                quote,
+                delta: data.greeks.as_ref().map(|greeks| greeks.delta),
+            })
         })
 }
 

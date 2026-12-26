@@ -214,7 +214,7 @@ impl PostIds {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostLane {
     Alo,    // Post-only orders
     Normal, // IOC/GTC + info + anything else
@@ -352,7 +352,7 @@ pub fn lane_for_action(action: &ActionRequest) -> PostLane {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub enum Grouping {
     #[default]
     Na,
@@ -370,7 +370,7 @@ impl Grouping {
 }
 
 /// Parameters for creating a limit order.
-#[derive(Debug, Clone, Builder)]
+#[derive(Clone, Debug, Builder)]
 pub struct LimitOrderParams {
     pub asset: u32,
     pub is_buy: bool,
@@ -382,7 +382,7 @@ pub struct LimitOrderParams {
 }
 
 /// Parameters for creating a trigger order.
-#[derive(Debug, Clone, Builder)]
+#[derive(Clone, Debug, Builder)]
 pub struct TriggerOrderParams {
     pub asset: u32,
     pub is_buy: bool,
@@ -711,12 +711,9 @@ impl WsSender {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
-    use nautilus_common::{live::get_runtime, testing::wait_until_async};
+    use futures_util::poll;
+    use nautilus_common::testing::wait_until_async;
     use rstest::rstest;
-    use tokio::{
-        sync::oneshot,
-        time::{Duration, timeout},
-    };
 
     use super::*;
     use crate::{
@@ -854,49 +851,40 @@ mod tests {
     }
 
     #[rstest]
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
     async fn inflight_cap_blocks_then_unblocks() {
         let router = PostRouter::new();
 
-        // Fill the inflight capacity.
         let mut rxs = Vec::with_capacity(HYPERLIQUID_WS_POST_INFLIGHT_MAX);
+
         for i in 0..HYPERLIQUID_WS_POST_INFLIGHT_MAX {
             let rx = router.register(i as u64).await.unwrap();
-            rxs.push(rx); // keep waiters alive
+            rxs.push(rx);
         }
 
-        // Next register should block until a permit is freed.
-        let router2 = Arc::clone(&router);
-        let (entered_tx, entered_rx) = oneshot::channel::<()>();
-        let (done_tx, done_rx) = oneshot::channel::<()>();
-        let (check_tx, check_rx) = oneshot::channel::<()>(); // separate channel for checking
+        let id = 9_999_999;
+        let mut register = std::pin::pin!(router.register(id));
+        assert!(poll!(&mut register).is_pending());
 
-        get_runtime().spawn(async move {
-            let _ = entered_tx.send(());
-            let _rx = router2.register(9_999_999).await.unwrap();
-            let _ = done_tx.send(());
-        });
-
-        // Confirm the task is trying to register…
-        entered_rx.await.unwrap();
-
-        // …and that it doesn't complete yet (still blocked on permit).
-        get_runtime().spawn(async move {
-            if done_rx.await.is_ok() {
-                let _ = check_tx.send(());
-            }
-        });
-
-        assert!(
-            timeout(Duration::from_millis(50), check_rx).await.is_err(),
-            "should still be blocked while at cap"
-        );
-
-        // Free one permit by cancelling a waiter.
         router.cancel(0).await;
+        let response = tokio::time::timeout(Duration::from_secs(1), register)
+            .await
+            .expect("registration stayed blocked after a permit was released")
+            .unwrap();
+        router
+            .complete(PostResponse {
+                id,
+                response: PostResponsePayload::Info {
+                    payload: serde_json::json!({"status": "ok"}),
+                },
+            })
+            .await;
 
-        // Wait for the blocked register to complete.
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        let response = tokio::time::timeout(Duration::from_secs(1), response)
+            .await
+            .expect("registered request did not receive its response")
+            .unwrap();
+        assert_eq!(response.id, id);
     }
 
     #[rstest(

@@ -33,27 +33,27 @@ use ustr::Ustr;
 
 #[must_use]
 pub const fn parse_optional_bool(c: c_char) -> Option<bool> {
-    match c as u8 as char {
-        'Y' => Some(true),
-        'N' => Some(false),
+    match c.to_ne_bytes()[0] {
+        b'Y' => Some(true),
+        b'N' => Some(false),
         _ => None,
     }
 }
 
 #[must_use]
 pub const fn parse_order_side(c: c_char) -> Option<OrderSide> {
-    match c as u8 as char {
-        'A' => Some(OrderSide::Sell),
-        'B' => Some(OrderSide::Buy),
+    match c.to_ne_bytes()[0] {
+        b'A' => Some(OrderSide::Sell),
+        b'B' => Some(OrderSide::Buy),
         _ => None,
     }
 }
 
 #[must_use]
 pub const fn parse_aggressor_side(c: c_char) -> AggressorSide {
-    match c as u8 as char {
-        'A' => AggressorSide::Sell,
-        'B' => AggressorSide::Buy,
+    match c.to_ne_bytes()[0] {
+        b'A' => AggressorSide::Sell,
+        b'B' => AggressorSide::Buy,
         _ => AggressorSide::NoAggressor,
     }
 }
@@ -64,7 +64,7 @@ pub const fn parse_aggressor_side(c: c_char) -> AggressorSide {
 ///
 /// Returns an error if `c` is not a valid `BookAction` character.
 pub fn parse_book_action(c: c_char) -> anyhow::Result<BookAction> {
-    match c as u8 as char {
+    match char::from(c.to_ne_bytes()[0]) {
         'A' => Ok(BookAction::Add),
         'C' => Ok(BookAction::Delete),
         'M' => Ok(BookAction::Update),
@@ -83,7 +83,7 @@ pub fn parse_book_action(c: c_char) -> anyhow::Result<BookAction> {
 ///
 /// Returns an error if `c` is not a valid `OptionKind` character.
 pub fn parse_option_kind(c: c_char) -> anyhow::Result<OptionKind> {
-    match c as u8 as char {
+    match char::from(c.to_ne_bytes()[0]) {
         'C' => Ok(OptionKind::Call),
         'P' => Ok(OptionKind::Put),
         invalid => anyhow::bail!("Invalid `OptionKind`, was '{invalid}'"),
@@ -106,9 +106,12 @@ pub(super) fn parse_currency_or_usd_default(
     }
 }
 
-/// Parses a CFI (Classification of Financial Instruments) code to extract asset and instrument classes.
+/// Derives asset and instrument classes from the first three characters of a CFI
+/// (Classification of Financial Instruments) code.
 ///
-/// Returns `(None, None)` if `value` has fewer than 3 characters.
+/// Category `D` maps to debt and `E` maps to equity. A first attribute of `I` overrides the
+/// asset class to index. Group `I` maps to futures. Unmapped classes are `None`.
+/// Returns `(None, None)` if `value` has fewer than three characters.
 #[must_use]
 pub fn parse_cfi_iso10926(value: &str) -> (Option<AssetClass>, Option<InstrumentClass>) {
     let chars: Vec<char> = value.chars().collect();
@@ -116,13 +119,9 @@ pub fn parse_cfi_iso10926(value: &str) -> (Option<AssetClass>, Option<Instrument
         return (None, None);
     }
 
-    // TODO: A proper CFI parser would be useful: https://en.wikipedia.org/wiki/ISO_10962
     let cfi_category = chars[0];
     let cfi_group = chars[1];
     let cfi_attribute1 = chars[2];
-    // let cfi_attribute2 = value[3];
-    // let cfi_attribute3 = value[4];
-    // let cfi_attribute4 = value[5];
 
     let mut asset_class = match cfi_category {
         'D' => Some(AssetClass::Debt),

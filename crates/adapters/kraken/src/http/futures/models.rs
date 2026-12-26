@@ -41,7 +41,7 @@ use crate::{
 
 // Futures Instruments Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesMarginLevel {
     /// Number of contracts (for inverse futures) or notional units (for flexible futures).
@@ -54,7 +54,7 @@ pub struct FuturesMarginLevel {
     pub maintenance_margin: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesInstrument {
     pub symbol: String,
@@ -96,7 +96,7 @@ pub struct FuturesInstrument {
     pub pair: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FuturesInstrumentsResponse {
     pub result: KrakenApiResult,
     pub instruments: Vec<FuturesInstrument>,
@@ -104,7 +104,7 @@ pub struct FuturesInstrumentsResponse {
 
 // Futures Ticker Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesTicker {
     pub symbol: String,
@@ -152,7 +152,7 @@ pub struct FuturesTicker {
     pub change_24h: Option<Decimal>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesTickersResponse {
     pub result: KrakenApiResult,
@@ -164,7 +164,7 @@ pub struct FuturesTickersResponse {
 // Futures Order Book Models
 
 /// A `[price, qty]` pair from the Kraken Futures orderbook endpoint.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct FuturesOrderBookLevel {
     #[serde(serialize_with = "decimal::serialize")]
     pub price: Decimal,
@@ -185,14 +185,14 @@ impl<'de> serde::Deserialize<'de> for FuturesOrderBookLevel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderBookData {
     pub bids: Vec<FuturesOrderBookLevel>,
     pub asks: Vec<FuturesOrderBookLevel>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderBookResponse {
     pub result: KrakenApiResult,
@@ -203,7 +203,7 @@ pub struct FuturesOrderBookResponse {
 
 // Futures Historical Funding Rates Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesHistoricalFundingRate {
     pub timestamp: String,
@@ -213,7 +213,7 @@ pub struct FuturesHistoricalFundingRate {
     pub funding_rate: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesHistoricalFundingRatesResponse {
     pub result: KrakenApiResult,
@@ -222,7 +222,7 @@ pub struct FuturesHistoricalFundingRatesResponse {
 
 // Futures OHLC (Candles) Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FuturesCandle {
     pub time: i64,
     pub open: String,
@@ -232,14 +232,14 @@ pub struct FuturesCandle {
     pub volume: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FuturesCandlesResponse {
     pub candles: Vec<FuturesCandle>,
 }
 
 // Futures Open Orders Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOpenOrder {
     #[serde(rename = "order_id")]
@@ -281,7 +281,7 @@ impl FuturesOpenOrder {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOpenOrdersResponse {
     pub result: KrakenApiResult,
@@ -296,7 +296,7 @@ pub struct FuturesOpenOrdersResponse {
 // Futures Orders Status Models (/orders/status)
 
 /// Order body returned by the `/orders/status` endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesCachedOrder {
     pub order_id: String,
@@ -317,7 +317,7 @@ pub struct FuturesCachedOrder {
 }
 
 /// A single order status entry returned by the `/orders/status` endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderStatusDetails {
     pub order: FuturesCachedOrder,
@@ -330,7 +330,7 @@ pub struct FuturesOrderStatusDetails {
 
 /// Response from the Kraken Futures `/orders/status` endpoint, which reports
 /// orders open or with a fill/cancel event in the last 5 seconds.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrdersStatusResponse {
     pub result: KrakenApiResult,
@@ -345,7 +345,7 @@ pub struct FuturesOrdersStatusResponse {
 // Futures Order Events Models
 
 /// Wrapper for an order event containing the order data and event type.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderEventWrapper {
     pub order: FuturesOrderEvent,
@@ -365,7 +365,7 @@ pub struct FuturesOrderEventWrapper {
 }
 
 /// The actual order data within an order event.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderEvent {
     pub order_id: String,
@@ -395,7 +395,7 @@ pub struct FuturesOrderEvent {
 ///
 /// This is a projection, not a wire type: a page is decoded as [`FuturesOrderHistoryResponse`]
 /// and converted, so a body of another shape cannot read as an empty page.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct FuturesOrderEventsResponse {
     pub server_time: Option<String>,
     pub order_events: Vec<FuturesOrderEventWrapper>,
@@ -409,7 +409,7 @@ pub struct FuturesOrderEventsResponse {
 }
 
 /// An order history row the projection could not represent, with what could be read of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkippedHistoryRow {
     pub order_id: Option<String>,
     pub tradeable: Option<String>,
@@ -457,7 +457,7 @@ impl SkippedHistoryRow {
 /// contract as `tradeable` and the side as `direction`, with millisecond timestamps. The venue
 /// can answer with a success status and an error body, so `result` and `error` are read before
 /// the shape is checked; see [`Self::into_order_events`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryResponse {
     #[serde(default)]
@@ -473,7 +473,7 @@ pub struct FuturesOrderHistoryResponse {
 }
 
 /// One order history element: the event and when it happened.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryElement {
     pub uid: String,
@@ -485,7 +485,7 @@ pub struct FuturesOrderHistoryElement {
 ///
 /// The documented kinds are modeled; one the documentation does not list is kept by name, and one
 /// whose payload does not decode is kept with the reason, so the surrounding page still decodes.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub enum FuturesOrderHistoryEvent {
     OrderPlaced(FuturesOrderHistoryOrderEvent),
     OrderUpdated(FuturesOrderHistoryOrderUpdate),
@@ -507,7 +507,7 @@ pub enum FuturesOrderHistoryEvent {
 }
 
 /// The order and contract a row names, read leniently from a payload that does not decode.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct HistoryRowIdentity {
     pub order_id: Option<String>,
     pub tradeable: Option<String>,
@@ -526,6 +526,7 @@ impl HistoryRowIdentity {
             .filter_map(|position| payload.get(*position))
             .filter_map(|order| serde_json::from_str(order.get()).ok())
             .collect();
+
         let field = |name: &str, usable: fn(&str) -> bool| {
             orders.iter().find_map(|order| {
                 order
@@ -634,10 +635,10 @@ impl<'de> Deserialize<'de> for FuturesOrderHistoryEvent {
                         )?,
                         _ => {
                             let payload = map.next_value()?;
-
                             if undocumented.is_none() {
                                 undocumented = Some((key, payload));
                             }
+
                             continue;
                         }
                     });
@@ -654,6 +655,7 @@ impl<'de> Deserialize<'de> for FuturesOrderHistoryEvent {
                             (kind, identity)
                         },
                     );
+
                     FuturesOrderHistoryEvent::Unknown { kind, identity }
                 }))
             }
@@ -664,28 +666,28 @@ impl<'de> Deserialize<'de> for FuturesOrderHistoryEvent {
 }
 
 /// An event that carries one order: placed, canceled or rejected.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryOrderEvent {
     pub order: FuturesOrderHistoryOrder,
 }
 
 /// An update event, carrying the order before and after the edit.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryOrderUpdate {
     pub new_order: FuturesOrderHistoryOrder,
 }
 
 /// A refused edit, carrying the order as it stands.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryEditRejected {
     pub old_order: FuturesOrderHistoryOrder,
 }
 
 /// A request for an order the venue does not hold.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryOrderNotFound {
     #[serde(default)]
@@ -702,7 +704,7 @@ where
 }
 
 /// An order as the history endpoint reports it.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderHistoryOrder {
     /// An ID that cannot be a venue order ID does not decode, so its row is skipped.
@@ -776,6 +778,7 @@ impl FuturesOrderHistoryResponse {
 
         let mut skipped_rows = Vec::new();
         let oldest_event_ms = elements.iter().map(|element| element.timestamp).min();
+
         let order_events = elements
             .into_iter()
             .filter_map(|element| {
@@ -784,6 +787,7 @@ impl FuturesOrderHistoryResponse {
                 } else {
                     element.timestamp
                 };
+
                 let (order, event_type) = match element.event {
                     FuturesOrderHistoryEvent::OrderPlaced(event) => {
                         (event.order, KrakenFuturesOrderEventType::Place)
@@ -880,6 +884,7 @@ impl FuturesOrderHistoryResponse {
                         } else {
                             "order type reported as Unknown"
                         };
+
                         log::warn!(
                             "Skipping order history event {} for order {} (client id {:?}) on {}: {situation}",
                             element.uid,
@@ -905,6 +910,7 @@ impl FuturesOrderHistoryResponse {
                         | KrakenFuturesHistoryOrderType::Block
                         | KrakenFuturesHistoryOrderType::Rfq
                 );
+
                 let limit_price = match kind {
                     _ if market_like => None,
                     // A stop with the placeholder price has no limit leg.
@@ -913,11 +919,13 @@ impl FuturesOrderHistoryResponse {
                     }
                     _ => order.limit_price,
                 };
+
                 let order_type = match (kind, limit_price) {
                     (KrakenFuturesHistoryOrderType::Stop, Some(_)) => KrakenFuturesOrderType::Limit,
                     (KrakenFuturesHistoryOrderType::Stop, None) => KrakenFuturesOrderType::Market,
                     (kind, _) => kind.into(),
                 };
+
                 let (time_in_force, post_only) = match kind {
                     KrakenFuturesHistoryOrderType::Ioc
                     | KrakenFuturesHistoryOrderType::HedgeImmediateOrCancel => {
@@ -976,7 +984,7 @@ impl FuturesOrderHistoryResponse {
 
 // Futures Fills Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesFill {
     #[serde(rename = "fill_id")]
@@ -1014,7 +1022,7 @@ impl FuturesFill {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesFillsResponse {
     pub result: KrakenApiResult,
@@ -1028,7 +1036,7 @@ pub struct FuturesFillsResponse {
 
 // Futures Positions Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesPosition {
     pub side: KrakenPositionSide,
@@ -1042,7 +1050,7 @@ pub struct FuturesPosition {
     pub unrealized_funding: Option<Decimal>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOpenPositionsResponse {
     pub result: KrakenApiResult,
@@ -1056,7 +1064,7 @@ pub struct FuturesOpenPositionsResponse {
 
 // Futures Order Execution Models
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesSendOrderResponse {
     pub result: KrakenApiResult,
@@ -1067,7 +1075,7 @@ pub struct FuturesSendOrderResponse {
     pub send_status: Option<FuturesSendStatus>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesSendStatus {
     #[serde(rename = "order_id", default)]
@@ -1083,7 +1091,17 @@ pub struct FuturesSendStatus {
     pub received_time: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl FuturesSendStatus {
+    /// Whether the order events report an execution of the order.
+    pub(crate) fn has_execution(&self) -> bool {
+        self.order_events
+            .iter()
+            .flatten()
+            .any(|event| event.event_type == KrakenFuturesOrderEventType::Execution)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesSendOrderEvent {
     #[serde(rename = "type")]
@@ -1114,7 +1132,7 @@ pub struct FuturesSendOrderEvent {
     pub uid: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderEventData {
     #[serde(rename = "orderId")]
@@ -1140,7 +1158,7 @@ pub struct FuturesOrderEventData {
     pub reduce_only: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesOrderTriggerData {
     pub uid: String,
@@ -1172,7 +1190,7 @@ pub struct FuturesOrderTriggerData {
     pub last_update_timestamp: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesCancelOrderResponse {
     pub result: KrakenApiResult,
@@ -1181,7 +1199,7 @@ pub struct FuturesCancelOrderResponse {
     pub cancel_status: FuturesCancelStatus,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesCancelStatus {
     pub status: KrakenSendStatus,
@@ -1191,7 +1209,7 @@ pub struct FuturesCancelStatus {
     pub cli_ord_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesEditOrderResponse {
     pub result: KrakenApiResult,
@@ -1202,7 +1220,7 @@ pub struct FuturesEditOrderResponse {
     pub edit_status: Option<FuturesEditStatus>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesEditStatus {
     pub status: String,
@@ -1217,7 +1235,7 @@ pub struct FuturesEditStatus {
     pub cli_ord_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesBatchOrderResponse {
     pub result: KrakenApiResult,
@@ -1230,7 +1248,7 @@ pub struct FuturesBatchOrderResponse {
 ///
 /// When sending only cancel operations, the response has a different format
 /// with individual cancel status items.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesBatchCancelResponse {
     pub result: KrakenApiResult,
@@ -1242,7 +1260,7 @@ pub struct FuturesBatchCancelResponse {
     pub batch_status: Vec<FuturesBatchCancelStatus>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesBatchCancelStatus {
     #[serde(default)]
@@ -1255,7 +1273,7 @@ pub struct FuturesBatchCancelStatus {
     pub cancel_status: Option<FuturesCancelStatus>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesCancelAllOrdersResponse {
     pub result: KrakenApiResult,
@@ -1264,7 +1282,7 @@ pub struct FuturesCancelAllOrdersResponse {
     pub cancel_status: FuturesCancelAllStatus,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesCancelAllStatus {
     pub status: KrakenSendStatus,
@@ -1272,7 +1290,7 @@ pub struct FuturesCancelAllStatus {
     pub cancelled_orders: Vec<CancelledOrder>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelledOrder {
     #[serde(rename = "order_id", default)]
@@ -1284,7 +1302,7 @@ pub struct CancelledOrder {
 // Futures Public Executions Models
 
 /// Response from the Kraken Futures public executions endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesPublicExecutionsResponse {
     pub elements: Vec<FuturesPublicExecutionElement>,
@@ -1295,7 +1313,7 @@ pub struct FuturesPublicExecutionsResponse {
 }
 
 /// A single execution element from the public executions response.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FuturesPublicExecutionElement {
     pub uid: String,
     pub timestamp: i64,
@@ -1303,14 +1321,14 @@ pub struct FuturesPublicExecutionElement {
 }
 
 /// The event wrapper containing the execution details.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FuturesPublicExecutionEvent {
     #[serde(rename = "Execution")]
     pub execution: FuturesPublicExecutionWrapper,
 }
 
 /// Wrapper containing the actual execution data.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesPublicExecutionWrapper {
     pub execution: FuturesPublicExecution,
@@ -1319,7 +1337,7 @@ pub struct FuturesPublicExecutionWrapper {
 }
 
 /// The actual execution/trade data.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesPublicExecution {
     pub uid: String,
@@ -1337,7 +1355,7 @@ pub struct FuturesPublicExecution {
 }
 
 /// Order information within an execution.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesPublicOrder {
     pub uid: String,
@@ -1358,7 +1376,7 @@ pub struct FuturesPublicOrder {
 // Futures Accounts Models
 
 /// Response from the Kraken Futures accounts endpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesAccountsResponse {
     pub result: KrakenApiResult,
@@ -1371,7 +1389,7 @@ pub struct FuturesAccountsResponse {
 }
 
 /// Kraken Futures account type.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum KrakenFuturesAccountType {
     /// Multi-collateral margin account (flex).
@@ -1386,7 +1404,7 @@ pub enum KrakenFuturesAccountType {
 }
 
 /// A Kraken Futures account (margin or multi-collateral).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesAccount {
     #[serde(rename = "type")]
@@ -1425,7 +1443,7 @@ pub struct FuturesAccount {
 }
 
 /// Currency info for flex/multi-collateral accounts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesFlexCurrency {
     #[serde(with = "decimal")]
@@ -1439,7 +1457,7 @@ pub struct FuturesFlexCurrency {
 }
 
 /// Auxiliary account info for margin accounts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesAuxiliary {
     #[serde(default, with = "optional_decimal")]
@@ -1458,7 +1476,7 @@ pub struct FuturesAuxiliary {
 }
 
 /// Margin requirements for an account.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesMarginRequirements {
     /// Initial margin.
@@ -2176,6 +2194,7 @@ mod tests {
                 r#"{{"uid":"{uid}","tradeable":"PF_XBTUSD","direction":"Buy","quantity":"1","filled":"0","limitPrice":"70000","orderType":"Limit","clientId":"","reduceOnly":false,"timestamp":1680876930250,"lastUpdateTimestamp":1680876930250}}"#
             )
         };
+
         let data = format!(
             r#"{{"elements":[{{"uid":"e1","timestamp":1680876930250,"event":{{"OrderUpdated":{{"oldOrder":{},"newOrder":{}}}}}}}]}}"#,
             order("o-old"),

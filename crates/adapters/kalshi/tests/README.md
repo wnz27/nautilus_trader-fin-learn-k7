@@ -68,8 +68,10 @@ native-only.
 
 | Case                             | Result         | Evidence                                                                                                                                                                                     |
 | -------------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TC-D01, TC-D03                   | Proven         | `instruments.rs` discovery tests; `data::explicit_requests_refresh_context_and_preserve_correlation_filters_and_bounds`                                                                      |
+| TC-D01 (configured markets)      | Proven         | `data::bulk_instrument_requests_respect_configured_and_explicit_selection` checks the REST selector and returned IDs.                                                                        |
+| TC-D01 (venue-wide inventory)    | Unsupported    | Testers use configured tickers. `instruments::failed_requests_never_emit_partial_or_mismatched_definitions` checks that an exhausted venue-wide query emits no response.                     |
 | TC-D02                           | Not applicable | `subscribe_instrument` is unsupported. Definitions refresh over REST and lifecycle.                                                                                                          |
+| TC-D03                           | Proven         | `instruments.rs` discovery tests check single-market metadata. `data::venue_routed_requests_survive_connect_and_use_configured_source` checks startup definitions by ID.                     |
 | TC-D10, TC-D14                   | Proven         | `data::book_stream_recovers_gaps_without_false_multi_market_or_control_gaps`; `schedules_match_independent_publication_model`; `multi_market_connection_schedule_matches_independent_oracle` |
 | TC-D11                           | Engine-owned   | No native interval channel. Managed L2 deltas are TC-D14. Interval books belong to the data engine.                                                                                          |
 | TC-D12                           | Not applicable | `subscribe_book_depth` is unsupported. REST depth is a snapshot limit, not a subscription.                                                                                                   |
@@ -130,15 +132,14 @@ recovers from a shared-SID sequence gap and one dropped recovery snapshot per bo
 reconnecting, waits for final independent venue-oracle coverage and incremental publication, and
 stops. Self-check requires no credentials or venue connections.
 
-Reconnect-dependent live scenarios are unavailable while transparent Kalshi WebSocket reconnects
-are disabled: `soak`, `initial`, `turnover`, `boundaries`, and multi-round `churn`. Update-triggered
-and quiet-stream proxy cuts are also unavailable pending the reconnect follow-up.
+Reconnect-dependent live scenarios (`soak`, `initial`, `turnover`, `boundaries`, and multi-round
+`churn`) and proxy cuts remain unavailable pending separate harness work and live validation.
 
 ### Historical live measurements
 
 These measurements apply only to the historical sources identified below. They do not establish
-current reconnect capability. The revised transport and harness require fresh live validation after
-the reconnect follow-up. Historical reconnect scenarios used update-triggered proxy cuts, so they
+current live reconnect behavior. The revised transport and harness require fresh live validation.
+Historical reconnect scenarios used update-triggered proxy cuts, so they
 required venue update activity and could not force a reconnect on a completely quiet stream.
 
 L0-L4 market-data validation passed on 6 November 2026. Kalshi and shared book production sources matched

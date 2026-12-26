@@ -213,7 +213,7 @@ fn decode_4_bytes(input: [u8; 8]) -> Result<[u8; 4], DecodeError> {
 }
 
 /// Errors from hex decoding.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum DecodeError {
     /// Input has an odd number of characters.
     #[error("odd number of hex characters")]
@@ -473,6 +473,7 @@ mod tests {
 
     fn format_hex_reference(bytes: &[u8]) -> String {
         let mut text = String::with_capacity(bytes.len() * 2);
+
         for byte in bytes {
             write!(text, "{byte:02x}").unwrap();
         }

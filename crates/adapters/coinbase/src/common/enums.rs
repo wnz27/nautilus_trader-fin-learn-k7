@@ -17,7 +17,11 @@ use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, Display, EnumIter, EnumString};
 
 /// Coinbase environment type.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.coinbase")
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
@@ -26,10 +30,6 @@ use strum::{AsRefStr, Display, EnumIter, EnumString};
         from_py_object,
         rename_all = "SCREAMING_SNAKE_CASE"
     )
-)]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.coinbase")
 )]
 pub enum CoinbaseEnvironment {
     /// Production environment.
@@ -49,7 +49,7 @@ impl CoinbaseEnvironment {
 
 /// Coinbase product type.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString, EnumIter,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumIter, EnumString, Serialize, Deserialize,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
@@ -62,7 +62,7 @@ pub enum CoinbaseProductType {
 }
 
 /// Coinbase order side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseOrderSide {
@@ -75,7 +75,7 @@ pub enum CoinbaseOrderSide {
 
 /// Coinbase REST order type values.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString, AsRefStr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, EnumString, Serialize, Deserialize,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
@@ -104,7 +104,7 @@ pub enum CoinbaseOrderType {
 
 /// Coinbase order status.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString, AsRefStr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, EnumString, Serialize, Deserialize,
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
@@ -136,7 +136,7 @@ impl CoinbaseOrderStatus {
 }
 
 /// Coinbase time in force.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseTimeInForce {
@@ -150,7 +150,7 @@ pub enum CoinbaseTimeInForce {
 }
 
 /// Coinbase trigger status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseTriggerStatus {
@@ -163,7 +163,7 @@ pub enum CoinbaseTriggerStatus {
 }
 
 /// Coinbase order placement source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseOrderPlacementSource {
@@ -175,9 +175,13 @@ pub enum CoinbaseOrderPlacementSource {
 }
 
 /// Coinbase order margin type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.coinbase")
+)]
 #[cfg_attr(
     feature = "python",
     pyo3::pyclass(
@@ -189,10 +193,6 @@ pub enum CoinbaseOrderPlacementSource {
         rename_all = "SCREAMING_SNAKE_CASE"
     )
 )]
-#[cfg_attr(
-    feature = "python",
-    pyo3_stub_gen::derive::gen_stub_pyclass_enum(module = "nautilus_trader.adapters.coinbase")
-)]
 pub enum CoinbaseMarginType {
     #[serde(alias = "Cross")]
     Cross,
@@ -201,7 +201,7 @@ pub enum CoinbaseMarginType {
 }
 
 /// Coinbase product status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum CoinbaseProductStatus {
@@ -217,7 +217,7 @@ pub enum CoinbaseProductStatus {
 }
 
 /// Coinbase product venue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseProductVenue {
@@ -225,10 +225,12 @@ pub enum CoinbaseProductVenue {
     Cbe,
     /// Futures Commission Merchant (futures/perpetuals).
     Fcm,
+    #[serde(other)]
+    Other,
 }
 
 /// Coinbase FCM trading session state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseFcmTradingSessionState {
     #[serde(rename = "FCM_TRADING_SESSION_STATE_UNDEFINED")]
     #[strum(serialize = "FCM_TRADING_SESSION_STATE_UNDEFINED")]
@@ -236,10 +238,12 @@ pub enum CoinbaseFcmTradingSessionState {
     #[serde(rename = "FCM_TRADING_SESSION_STATE_OPEN")]
     #[strum(serialize = "FCM_TRADING_SESSION_STATE_OPEN")]
     Open,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Coinbase FCM trading session closed reason.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseFcmTradingSessionClosedReason {
     #[serde(rename = "FCM_TRADING_SESSION_CLOSED_REASON_UNDEFINED")]
     #[strum(serialize = "FCM_TRADING_SESSION_CLOSED_REASON_UNDEFINED")]
@@ -247,10 +251,12 @@ pub enum CoinbaseFcmTradingSessionClosedReason {
     #[serde(rename = "FCM_TRADING_SESSION_CLOSED_REASON_EXCHANGE_MAINTENANCE")]
     #[strum(serialize = "FCM_TRADING_SESSION_CLOSED_REASON_EXCHANGE_MAINTENANCE")]
     ExchangeMaintenance,
+    #[serde(other)]
+    Other,
 }
 
 /// Coinbase risk management owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseRiskManagedBy {
     #[serde(rename = "UNKNOWN_RISK_MANAGEMENT_TYPE")]
     #[strum(serialize = "UNKNOWN_RISK_MANAGEMENT_TYPE")]
@@ -264,7 +270,7 @@ pub enum CoinbaseRiskManagedBy {
 }
 
 /// Coinbase account type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseAccountType {
@@ -281,7 +287,7 @@ pub enum CoinbaseAccountType {
 }
 
 /// Coinbase fill trade type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseFillTradeType {
     #[serde(rename = "FILL")]
     #[strum(serialize = "FILL")]
@@ -289,7 +295,7 @@ pub enum CoinbaseFillTradeType {
 }
 
 /// Coinbase FCM position side.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseFcmPositionSide {
     #[serde(rename = "FUTURES_POSITION_SIDE_UNSPECIFIED")]
     #[strum(serialize = "FUTURES_POSITION_SIDE_UNSPECIFIED")]
@@ -303,7 +309,7 @@ pub enum CoinbaseFcmPositionSide {
 }
 
 /// Coinbase futures margin window type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseMarginWindowType {
     #[serde(rename = "FCM_MARGIN_WINDOW_TYPE_INTRADAY")]
     #[strum(serialize = "FCM_MARGIN_WINDOW_TYPE_INTRADAY")]
@@ -314,7 +320,7 @@ pub enum CoinbaseMarginWindowType {
 }
 
 /// Coinbase margin level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseMarginLevel {
     #[serde(rename = "MARGIN_LEVEL_TYPE_BASE")]
     #[strum(serialize = "MARGIN_LEVEL_TYPE_BASE")]
@@ -322,7 +328,7 @@ pub enum CoinbaseMarginLevel {
 }
 
 /// Coinbase contract expiry type for futures products.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseContractExpiryType {
@@ -343,7 +349,7 @@ pub enum CoinbaseContractExpiryType {
 }
 
 /// Coinbase futures asset type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 pub enum CoinbaseFuturesAssetType {
     #[serde(rename = "FUTURES_ASSET_TYPE_CRYPTO")]
     #[strum(serialize = "FUTURES_ASSET_TYPE_CRYPTO")]
@@ -357,10 +363,12 @@ pub enum CoinbaseFuturesAssetType {
     #[serde(rename = "FUTURES_ASSET_TYPE_STOCKS")]
     #[strum(serialize = "FUTURES_ASSET_TYPE_STOCKS")]
     Stocks,
+    #[serde(other)]
+    Other,
 }
 
 /// Coinbase fill liquidity indicator.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseLiquidityIndicator {
@@ -371,7 +379,7 @@ pub enum CoinbaseLiquidityIndicator {
 
 /// Coinbase stop order direction.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString, AsRefStr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, EnumString, Serialize, Deserialize,
 )]
 pub enum CoinbaseStopDirection {
     #[serde(rename = "STOP_DIRECTION_STOP_DOWN")]
@@ -383,7 +391,7 @@ pub enum CoinbaseStopDirection {
 }
 
 /// Coinbase candle granularity for historical data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Display, EnumString, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
 pub enum CoinbaseGranularity {
@@ -395,11 +403,12 @@ pub enum CoinbaseGranularity {
     TwoHour,
     SixHour,
     OneDay,
+    FourHour,
 }
 
 /// Coinbase WebSocket channel type.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Display, EnumString, AsRefStr,
+    Clone, Copy, Debug, PartialEq, Eq, Hash, AsRefStr, Display, EnumString, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]

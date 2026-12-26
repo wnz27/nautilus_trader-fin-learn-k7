@@ -75,7 +75,7 @@ pub(super) const REQUEST_TIMEOUT_MESSAGE: &str = "simulated request deadline ela
 pub(super) const REQUEST_TIMEOUT_MESSAGE: &str = "request deadline elapsed";
 
 /// Controls whether an HTTP client follows redirects.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HttpRedirectPolicy {
     /// Follow up to ten redirects.
     ///
@@ -149,12 +149,14 @@ impl HttpClient {
         /// dependency logs can still include the hostname.
         #[builder(default)]
         redact_url: bool,
-        /// Maximum size in bytes of a buffered response body after `Content-Encoding` decoding.
-        /// Defaults to the response body limit (100 MiB). Raise it for endpoints whose compressed
-        /// payloads legitimately decode beyond that limit; the wire body stays bounded by the
-        /// response body limit either way.
+        /// Maximum size in bytes of a buffered response body before content decoding.
+        /// Defaults to 100 MiB.
         #[builder(default = DEFAULT_MAX_RESPONSE_BYTES)]
-        max_decompressed_bytes: usize,
+        max_response_bytes: usize,
+        /// Maximum size in bytes of a buffered response body after `Content-Encoding` decoding.
+        /// Defaults to `max_response_bytes`. Raise it for endpoints whose compressed payloads
+        /// decode beyond that limit.
+        max_decompressed_bytes: Option<usize>,
         /// Directory containing a matching client certificate and private key.
         /// Uses bundled roots plus certificates from this directory instead of system trust.
         certs_dir: Option<String>,
@@ -187,7 +189,8 @@ impl HttpClient {
             redirect_policy,
             use_system_proxy,
             redact_url,
-            max_decompressed_bytes,
+            max_response_bytes,
+            max_decompressed_bytes.unwrap_or(max_response_bytes),
             certs_dir.as_deref(),
         )
     }
@@ -205,6 +208,7 @@ impl HttpClient {
         redirect_policy: HttpRedirectPolicy,
         use_system_proxy: bool,
         redact_url: bool,
+        max_response_bytes: usize,
         max_decompressed_bytes: usize,
         certs_dir: Option<&str>,
     ) -> Result<Self, HttpClientError> {
@@ -218,7 +222,7 @@ impl HttpClient {
             let header_name = HeaderName::from_str(&key)
                 .map_err(|e| HttpClientError::Error(format!("Invalid header name '{key}': {e}")))?;
 
-            let mut header_value = HeaderValue::from_str(&value).map_err(|e| {
+            let mut header_value = HeaderValue::from_bytes(value.as_bytes()).map_err(|e| {
                 HttpClientError::Error(format!("Invalid header value for '{key}': {e}"))
             })?;
 
@@ -271,7 +275,7 @@ impl HttpClient {
             #[cfg(all(feature = "simulation", madsim))]
             simulation,
             response_headers: Arc::from(response_headers),
-            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            max_response_bytes,
             max_decompressed_bytes,
         };
 
@@ -285,8 +289,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the timeout exceeds the monotonic clock range, the request cannot be sent,
-    /// or it times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the timeout exceeds
+    /// the monotonic clock range, the request cannot be sent, or it times out.
     ///
     /// # Examples
     ///
@@ -316,7 +320,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send the request or if it times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     #[expect(clippy::too_many_arguments)]
     pub async fn request_with_secret_body(
         &self,
@@ -329,7 +334,7 @@ impl HttpClient {
         keys: Option<Vec<String>>,
     ) -> Result<HttpResponse, HttpClientError> {
         let keys = keys.map(into_ustr_vec);
-        self.await_rate_limits(keys.as_deref()).await;
+        self.await_rate_limits(keys.as_deref()).await?;
 
         self.client
             .send_request_with_secret_body(method, url, params, headers, body, timeout_secs)
@@ -343,7 +348,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send request or times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     #[expect(clippy::too_many_arguments)]
     pub async fn request_with_params<P: serde::Serialize>(
         &self,
@@ -356,7 +362,7 @@ impl HttpClient {
         keys: Option<Vec<String>>,
     ) -> Result<HttpResponse, HttpClientError> {
         let keys = keys.map(into_ustr_vec);
-        self.await_rate_limits(keys.as_deref()).await;
+        self.await_rate_limits(keys.as_deref()).await?;
 
         self.client
             .send_request_with_query(method, url, params, headers, body, timeout_secs)
@@ -378,7 +384,6 @@ impl HttpClient {
         headers: Option<HashMap<String, String>>,
         on_headers: impl FnOnce(StatusCode, &HeaderMap),
     ) -> Result<HttpResponse, HttpClientError> {
-        self.await_rate_limits(None).await;
         // Keep the callback out of the shared buffered request future to limit its size
         let headers = self.client.buffered_request_headers(headers);
         let stream = self
@@ -386,10 +391,44 @@ impl HttpClient {
             .send_stream_internal(Method::GET, url, Some(params), Some(headers), None, None)
             .await?;
         on_headers(stream.status(), stream.headers());
-        self.client
-            .consume_response(stream.response, stream.deadline, false)
-            .await
-            .map_err(|e| response_error(e, stream.origin.as_deref()))
+        self.client.consume_stream(stream, false).await
+    }
+
+    /// Sends a POST and skips reading the body when the final status matches `skip_body_status`.
+    /// Returns the configured response headers and an empty body on a match. Other responses
+    /// use the normal body size limits and content decoding.
+    /// Uses the client timeout and omits rate-limit keys.
+    /// # Errors
+    /// Returns an error if the request fails or times out, or if a buffered body fails to decode.
+    pub async fn post_skipping_body_on_status(
+        &self,
+        url: &str,
+        headers: HashMap<String, String>,
+        body: Option<Vec<u8>>,
+        skip_body_status: StatusCode,
+    ) -> Result<HttpResponse, HttpClientError> {
+        let headers = self.client.buffered_request_headers(Some(headers));
+        let stream = self
+            .client
+            .send_stream_internal(
+                Method::POST,
+                url,
+                None::<&()>,
+                Some(headers),
+                body.map(RequestBody::Plain),
+                None,
+            )
+            .await?;
+
+        if stream.status() == skip_body_status {
+            return Ok(HttpResponse {
+                status: HttpStatus::new(stream.status()),
+                headers: self.client.collect_response_headers(stream.headers()),
+                body: Bytes::new(),
+            });
+        }
+
+        self.client.consume_stream(stream, false).await
     }
 
     /// Sends a GET request and returns its response body as a stream.
@@ -405,7 +444,6 @@ impl HttpClient {
     ///
     /// Returns an error if request preparation, connection, or response headers fail or time out.
     pub async fn get_stream(&self, url: String) -> Result<HttpResponseStream, HttpClientError> {
-        self.await_rate_limits(None).await;
         self.client
             .send_stream_internal::<[(String, String); 0]>(
                 Method::GET,
@@ -422,7 +460,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send the request or the request times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     #[expect(clippy::too_many_arguments)]
     pub async fn request_with_ustr_keys(
         &self,
@@ -434,7 +473,7 @@ impl HttpClient {
         timeout_secs: Option<u64>,
         keys: Option<Vec<Ustr>>,
     ) -> Result<HttpResponse, HttpClientError> {
-        self.await_rate_limits(keys.as_deref()).await;
+        self.await_rate_limits(keys.as_deref()).await?;
 
         self.client
             .send_request(method, url, params, headers, body, timeout_secs)
@@ -447,15 +486,23 @@ impl HttpClient {
     /// Dropping a pending future consumes no quota. Callers must bound the wait when needed.
     /// The next request must omit rate-limit keys to avoid consuming quota twice.
     /// Passing no keys acquires no quota.
-    pub async fn await_rate_limits(&self, keys: Option<&[Ustr]>) {
-        RateLimiter::await_limiters_ready(&self.rate_limiters, keys).await;
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity in any configured
+    /// limiter.
+    pub async fn await_rate_limits(&self, keys: Option<&[Ustr]>) -> Result<(), HttpClientError> {
+        RateLimiter::await_limiters_ready(&self.rate_limiters, keys)
+            .await
+            .map_err(|e| HttpClientError::Error(e.to_string()))
     }
 
     /// Sends an HTTP GET request.
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send request or times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     pub async fn get(
         &self,
         url: String,
@@ -472,7 +519,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send request or times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     pub async fn post(
         &self,
         url: String,
@@ -490,7 +538,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send request or times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     pub async fn patch(
         &self,
         url: String,
@@ -516,7 +565,8 @@ impl HttpClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if unable to send request or times out.
+    /// Returns an error if a rate-limit key repeats beyond its burst capacity, the request cannot
+    /// be sent, or it times out.
     pub async fn delete(
         &self,
         url: String,
@@ -554,7 +604,7 @@ pub struct InnerHttpClient {
     redact_url: bool,
     #[cfg(not(all(feature = "simulation", madsim)))]
     redirect_policy: HttpRedirectPolicy,
-    pub(crate) response_headers: Arc<[(String, HeaderName)]>,
+    response_headers: Arc<[(String, HeaderName)]>,
     pub(crate) max_response_bytes: usize,
     pub(crate) max_decompressed_bytes: usize,
 }
@@ -673,10 +723,7 @@ impl InnerHttpClient {
         let stream = self
             .send_stream_internal(method, url, query, Some(headers), body, timeout_secs)
             .await?;
-        let result = self
-            .consume_response(stream.response, stream.deadline, is_head)
-            .await;
-        result.map_err(|e| response_error(e, stream.origin.as_deref()))
+        self.consume_stream(stream, is_head).await
     }
 
     fn buffered_request_headers(
@@ -706,7 +753,7 @@ impl InnerHttpClient {
         timeout_secs: Option<u64>,
     ) -> Result<HttpResponseStream, HttpClientError> {
         let mut url =
-            Url::parse(url).map_err(|e| HttpClientError::from(format!("URL parse error: {e}")))?;
+            Url::parse(url).map_err(|e| HttpClientError::Error(format!("URL parse error: {e}")))?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err(HttpClientError::Error(
                 "unsupported HTTP URL scheme or hostname".into(),
@@ -714,28 +761,8 @@ impl InnerHttpClient {
         }
 
         let mut header_map = self.headers.clone();
-
-        if let Ok(username) = percent_encoding::percent_decode_str(url.username()).decode_utf8() {
-            let password = url.password().and_then(|password| {
-                percent_encoding::percent_decode_str(password)
-                    .decode_utf8()
-                    .ok()
-            });
-
-            if !username.is_empty() || password.is_some() {
-                let mut value = HeaderValue::from_str(&format!(
-                    "Basic {}",
-                    BASE64.encode(format!(
-                        "{username}:{}",
-                        password.as_deref().unwrap_or_default()
-                    ))
-                ))
-                .map_err(|e| HttpClientError::Error(e.to_string()))?;
-                value.set_sensitive(true);
-                header_map.insert(http::header::AUTHORIZATION, value);
-                let _ = url.set_username("");
-                let _ = url.set_password(None);
-            }
+        if let Some(authorization) = take_url_credentials(&mut url)? {
+            header_map.insert(http::header::AUTHORIZATION, authorization);
         }
 
         let extra_header_count = headers.as_ref().map_or(0, HashMap::len);
@@ -743,9 +770,9 @@ impl InnerHttpClient {
         if let Some(headers) = headers {
             for (key, value) in headers {
                 let key = HeaderName::from_bytes(key.as_bytes())
-                    .map_err(|e| HttpClientError::from(format!("Invalid header name: {e}")))?;
-                let value = HeaderValue::from_str(&value)
-                    .map_err(|e| HttpClientError::from(format!("Invalid header value: {e}")))?;
+                    .map_err(|e| HttpClientError::Error(format!("Invalid header name: {e}")))?;
+                let value = HeaderValue::from_bytes(value.as_bytes())
+                    .map_err(|e| HttpClientError::Error(format!("Invalid header value: {e}")))?;
 
                 if header_map.insert(key.clone(), value).is_some() {
                     log::trace!("Replaced duplicate request header '{key}'");
@@ -817,6 +844,16 @@ impl InnerHttpClient {
         result.map_err(|e| response_error(e, origin.as_deref()))
     }
 
+    async fn consume_stream(
+        &self,
+        stream: HttpResponseStream,
+        is_head: bool,
+    ) -> Result<HttpResponse, HttpClientError> {
+        self.consume_response(stream.response, stream.deadline, is_head)
+            .await
+            .map_err(|e| response_error(e, stream.origin.as_deref()))
+    }
+
     async fn consume_response<B>(
         &self,
         response: http::Response<B>,
@@ -828,17 +865,7 @@ impl InnerHttpClient {
         B::Error: std::error::Error + 'static,
     {
         let (parts, mut body) = response.into_parts();
-        let mut headers =
-            HashMap::with_capacity(self.response_headers.len().min(parts.headers.len()));
-        for (key, name) in self.response_headers.iter() {
-            if let Some(value) = parts
-                .headers
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-            {
-                headers.insert(key.clone(), value.to_owned());
-            }
-        }
+        let mut headers = self.collect_response_headers(&parts.headers);
 
         let max = self.max_response_bytes;
 
@@ -897,11 +924,50 @@ impl InnerHttpClient {
             body,
         })
     }
+
+    fn collect_response_headers(&self, source: &HeaderMap) -> HashMap<String, String> {
+        let mut headers = HashMap::with_capacity(self.response_headers.len().min(source.len()));
+        for (key, name) in self.response_headers.iter() {
+            if let Some(value) = source.get(name).and_then(|value| value.to_str().ok()) {
+                headers.insert(key.clone(), value.to_owned());
+            }
+        }
+        headers
+    }
 }
 
 enum RequestBody {
     Plain(Vec<u8>),
     Secret(SecretString),
+}
+
+fn take_url_credentials(url: &mut Url) -> Result<Option<HeaderValue>, HttpClientError> {
+    let Ok(username) = percent_encoding::percent_decode_str(url.username()).decode_utf8() else {
+        return Ok(None);
+    };
+
+    let password = url.password().and_then(|password| {
+        percent_encoding::percent_decode_str(password)
+            .decode_utf8()
+            .ok()
+    });
+
+    if username.is_empty() && password.is_none() {
+        return Ok(None);
+    }
+
+    let mut value = HeaderValue::from_str(&format!(
+        "Basic {}",
+        BASE64.encode(format!(
+            "{username}:{}",
+            password.as_deref().unwrap_or_default()
+        ))
+    ))
+    .map_err(|e| HttpClientError::Error(e.to_string()))?;
+    value.set_sensitive(true);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    Ok(Some(value))
 }
 
 fn request_deadline(
@@ -1197,7 +1263,7 @@ mod tests {
         sync::oneshot,
     };
 
-    use super::*;
+    use super::{content_encoding_tests::gzip, *};
     use crate::logging::tests::capture_logs;
 
     #[rstest]
@@ -1313,8 +1379,10 @@ mod tests {
     async fn capture_request(request: Request) -> impl IntoResponse {
         let (parts, body) = request.into_parts();
         let body = to_bytes(body, usize::MAX).await.unwrap();
-        let default_header = parts.headers.get("x-default").unwrap().to_str().unwrap();
-        let request_header = parts.headers.get("x-request").unwrap().to_str().unwrap();
+        let default_header =
+            std::str::from_utf8(parts.headers.get("x-default").unwrap().as_bytes()).unwrap();
+        let request_header =
+            std::str::from_utf8(parts.headers.get("x-request").unwrap().as_bytes()).unwrap();
         let query = parts.uri.query().unwrap_or_default();
         let body = String::from_utf8(body.to_vec()).unwrap();
         let capture = format!(
@@ -1330,6 +1398,12 @@ mod tests {
         Router::new()
             .route("/get", get(|| async { "hello-world!" }))
             .route("/post", post(|body: Bytes| async move { body }))
+            .route(
+                "/post-gzip",
+                post(|body: Bytes| async move {
+                    ([(http::header::CONTENT_ENCODING, "gzip")], gzip(&body))
+                }),
+            )
             .route("/patch", patch(|body: Bytes| async move { body }))
             .route("/delete", delete(|| async { StatusCode::OK }))
             .route("/capture", any(capture_request))
@@ -1494,13 +1568,17 @@ mod tests {
     }
 
     #[rstest]
+    #[case::ascii("default-a", "request-b")]
+    #[case::utf8("default-\u{e9}", "request-\u{a3}")]
     #[tokio::test]
     async fn test_request_preserves_wire_semantics_and_extracts_response_headers(
+        #[case] default_header: &str,
+        #[case] request_header: &str,
         #[values(false, true)] redact_url: bool,
     ) {
         let addr = start_test_server().await.unwrap();
         let mut default_headers = HashMap::new();
-        default_headers.insert("x-default".to_string(), "default-a".to_string());
+        default_headers.insert("x-default".to_string(), default_header.to_string());
         let client = HttpClient::builder()
             .redact_url(redact_url)
             .headers(default_headers)
@@ -1513,7 +1591,7 @@ mod tests {
             vec!["A B".to_string(), "C/D".to_string()],
         );
         let mut request_headers = HashMap::new();
-        request_headers.insert("x-request".to_string(), "request-b".to_string());
+        request_headers.insert("x-request".to_string(), request_header.to_string());
 
         let response = client
             .request(
@@ -1535,7 +1613,10 @@ mod tests {
         );
         assert_eq!(
             response.body.as_ref(),
-            b"PUT\n/capture\nexisting=seed&tag=A+B&tag=C%2FD\ndefault-a\nrequest-b\npayload-c"
+            format!(
+                "PUT\n/capture\nexisting=seed&tag=A+B&tag=C%2FD\n{default_header}\n{request_header}\npayload-c"
+            )
+            .as_bytes()
         );
     }
 
@@ -2681,6 +2762,108 @@ mod tests {
         assert!(matches!(result, Err(HttpClientError::InvalidProxy(_))));
     }
 
+    #[rstest]
+    fn test_http_client_rejects_proxy_scheme_without_matcher_support() {
+        let result = HttpClient::builder()
+            .proxy_url("ftp://proxy.example:21".to_string())
+            .build();
+
+        assert!(
+            matches!(result, Err(HttpClientError::InvalidProxy(ref message)) if message == "proxy URL is malformed")
+        );
+    }
+
+    #[rstest]
+    #[case::name("bad header", "value", "Invalid header name: invalid HTTP header name")]
+    #[case::value(
+        "x-test",
+        "bad\nvalue",
+        "Invalid header value: failed to parse header value"
+    )]
+    #[tokio::test]
+    async fn test_request_rejects_invalid_header(
+        #[case] name: &str,
+        #[case] value: &str,
+        #[case] expected: &str,
+    ) {
+        let client = HttpClient::builder()
+            .use_system_proxy(false)
+            .build()
+            .unwrap();
+        let headers = HashMap::from([(name.to_string(), value.to_string())]);
+
+        let error = client
+            .request(
+                Method::GET,
+                "http://127.0.0.1:9/get".to_string(),
+                None,
+                Some(headers),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(error, HttpClientError::Error(ref message) if message == expected),
+            "{error:?}"
+        );
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn test_request_skips_url_credentials_that_are_not_utf8() {
+        let addr = start_test_server().await.unwrap();
+        let client = HttpClient::builder()
+            .use_system_proxy(false)
+            .build()
+            .unwrap();
+
+        let response = client
+            .request(
+                Method::GET,
+                format!("http://%FF@{addr}/headers"),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            (response.status.as_u16(), response.body),
+            (200, Bytes::from_static(b"absent\n*/*"))
+        );
+    }
+
+    #[rstest]
+    #[case::plain("post")]
+    #[case::gzip("post-gzip")]
+    #[tokio::test]
+    async fn test_post_skipping_body_on_status_reads_other_statuses(#[case] route: &str) {
+        let addr = start_test_server().await.unwrap();
+        let client = HttpClient::builder()
+            .use_system_proxy(false)
+            .build()
+            .unwrap();
+
+        let response = client
+            .post_skipping_body_on_status(
+                &format!("http://{addr}/{route}"),
+                HashMap::new(),
+                Some(b"echo-body".to_vec()),
+                StatusCode::TOO_MANY_REQUESTS,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status.as_u16(), 200);
+        assert_eq!(response.body.as_ref(), b"echo-body");
+    }
+
     #[tokio::test]
     async fn test_http_client_get() {
         let addr = start_test_server().await.unwrap();
@@ -2744,13 +2927,14 @@ mod tests {
 mod rate_limit_tests {
     use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
+    use futures_util::FutureExt;
     #[cfg(all(feature = "simulation", madsim))]
     use madsim::task as test_task;
     #[cfg(not(all(feature = "simulation", madsim)))]
     use tokio::task as test_task;
     use ustr::Ustr;
 
-    use super::HttpClient;
+    use super::{HttpClient, HttpClientError, Method};
     use crate::ratelimiter::{RateLimiter, quota::Quota};
 
     #[tokio::test]
@@ -2774,10 +2958,35 @@ mod rate_limit_tests {
 
         client
             .await_rate_limits(Some(&[request_key, order_key]))
-            .await;
+            .await
+            .unwrap();
 
         assert!(request_limiter.check_key(&request_key).is_err());
         assert!(order_limiter.check_key(&order_key).is_err());
+    }
+
+    #[cfg_attr(not(all(feature = "simulation", madsim)), tokio::test)]
+    #[cfg_attr(all(feature = "simulation", madsim), madsim::test)]
+    async fn test_http_request_rejects_weight_above_burst_before_transport() {
+        let key = Ustr::from("requests");
+        let quota = Quota::with_period(Duration::from_secs(1)).unwrap();
+        let client = HttpClient::builder().default_quota(quota).build().unwrap();
+        let error = client
+            .request_with_ustr_keys(
+                Method::GET,
+                "invalid URL".to_string(),
+                None,
+                None,
+                None,
+                None,
+                Some(vec![key; 2]),
+            )
+            .now_or_never()
+            .expect("admission should complete on the first poll")
+            .unwrap_err();
+
+        assert!(matches!(error, HttpClientError::Error(message)
+            if message == "Rate limit reservation weight 2 exceeds burst capacity 1"));
     }
 
     #[cfg_attr(
@@ -2801,7 +3010,9 @@ mod rate_limit_tests {
             None,
             vec![(
                 order_key,
-                Quota::with_period(Duration::from_secs(10)).unwrap(),
+                Quota::with_period(Duration::from_secs(10))
+                    .unwrap()
+                    .allow_burst(NonZeroU32::new(2).unwrap()),
             )],
         ));
         order_limiter.check_key(&order_key).unwrap();
@@ -2816,8 +3027,9 @@ mod rate_limit_tests {
 
         let request = test_task::spawn(async move {
             client
-                .await_rate_limits(Some(&[global_key, order_key]))
-                .await;
+                .await_rate_limits(Some(&[global_key, order_key, order_key]))
+                .await
+                .unwrap();
         });
 
         test_task::yield_now().await;
