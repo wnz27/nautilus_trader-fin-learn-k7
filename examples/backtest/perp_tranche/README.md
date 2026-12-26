@@ -1,0 +1,87 @@
+# BTC 与 ETH 永续合约短线分份动量回测
+
+从仓库根目录运行。使用同一检出的 NautilusTrader v2 和 `python/.venv`，
+按 [开发说明](../../../CONTRIBUTING.md) 构建 Python 扩展并安装 `visualization` 依赖。
+下列命令沿用[本地研究目录](../../../docs/zk_dev/deploy/README.md)，可替换为挂载路径。
+只有 A 访问公开市场数据。无需交易密钥。
+
+```bash
+export PYTHONPATH="$PWD/python"
+PY=python/.venv/bin/python
+MODULE=examples.backtest.perp_tranche
+DATA="$HOME/local_data/zk_n_data/catalog/perp"
+RUNS="$HOME/local_data/zk_n_data/runs/perp"
+CONFIG=examples/backtest/perp_tranche/phase1.json
+END=2026-03-31
+```
+
+## A · 下载与校验
+
+```bash
+"$PY" -m "$MODULE" download --data "$DATA" --end "$END" --diagnostic
+```
+
+去掉 `--end` 自动查找共同归档日。指定日期须为 UTC 月末。
+加 `--symbols ETHUSDT` 可单独补取 ETH。缓存位于 `$DATA/cache`，
+每个标的的 `manifest.json` 记录来源、SHA-256、规则、资金费和盘口缺口。
+重试复用已校验归档。已发布快照固定，采集新版本时使用新的数据目录。
+失败尝试的清单和错误保存在带唯一后缀的目录。
+
+示例窗口为 2025-01-01 至 2026-04-01 UTC，右端不含。
+BTC、ETH 各有成交价及标记价分钟柱各 655,200 根、小时柱 10,920 根、
+四小时柱 2,730 根、日柱 455 根、结算点 1,365 个。
+该窗口两标的各缺 10,919 个小时边界后的可验证 bookTicker 报价。
+exchangeInfo 返回 HTTP 451，诊断采用 V1 规则假设，资金费取自 Binance Vision 月归档。
+此时返回 `diagnostic`，不满足正式验收。
+
+## B · 独立验证
+
+```bash
+"$PY" -m "$MODULE" verify --runs "$RUNS"
+```
+
+通过时输出场景总数及 `verify-<id>` 路径。该目录的 `validation.json` 保存
+`status=passed`、场景、首个差异和版本摘要。包含合成行情 150 天与 455 天的独立回放，
+比较 T150 的事件、分钟权益和账户状态。示例中 100,000 USDT 名义额的
+Maker、Taker 费用分别为 14 和 40，正费率 0.01% 时多付空收各 10。
+
+## C · 离线回放
+
+```bash
+"$PY" -m "$MODULE" run --snapshot "$DATA/$END" --runs "$RUNS" --config "$CONFIG" --diagnostic
+```
+
+诊断只到 T335，即示例的 2025-12-02 00:00 UTC，缺少报价时按确认收盘价向挂单侧退一跳。
+示例中 BTC 的开发段信号数为 30，ETH 从 24 一次放宽到 30。
+主实验两标的、三档本金、两条路径共 12 条，另有 14 条开发对照。
+快速检查可用同目录的 `diagnostic.json`，只运行两标的 50,000 USDT 主路径及止损优先路径。
+
+正式采集和回放均去掉 `--diagnostic`。A 必须返回两个 `verified`，
+C 还需显式传入同版 B 的结果。以下命令中替换验证目录名。
+
+```bash
+"$PY" -m "$MODULE" download --data "$DATA" --end "$END"
+"$PY" -m "$MODULE" run --snapshot "$DATA/$END" --runs "$RUNS" --config "$CONFIG" \
+  --validation "$RUNS/verify-<id>/validation.json"
+```
+
+正式运行在同一结果根目录按窗口独占登记样本外执行，保留登记文件和所有旧运行。
+只有 `run.json` 标为 `passed` 且各段 `difference` 均为零才通过回放。
+失败返回非零，保留已生成的明细。正式样本外一旦开始，禁止通过换目录或删除登记文件重跑。
+
+## 复核与重建
+
+每个 `run-<id>` 有独立的 `freeze.json`、`run.json`、小时行情和 `report.html`。
+每条路径的 `events.jsonl` 按顺序记录信号、订单、成交、资金费与金库事件。
+`wealth.csv.gz` 保留分钟三账本，`terminal.json` 为停机前快照，
+`metrics.json` 分段列出收益、最大回撤、交易统计和对账差额。
+持仓时间从首次成交起算，24 小时到时发单，实际超时见 `overtime_ns`。
+跨段交易按平仓时间计数，资金变动按发生时间归段。图表按小时抽样，最大回撤按分钟计算。
+分钟撮合不能还原队列位置和毫秒级成交。维持保证金率固定为 0.5%。
+
+```bash
+"$PY" -m "$MODULE" report "$RUNS/run-<id>"
+"$PY" -m unittest discover -s examples/backtest/perp_tranche -t .
+```
+
+重建只读取已保存的运行明细和小时行情，不运行策略。报告内嵌 Plotly，可断网打开。

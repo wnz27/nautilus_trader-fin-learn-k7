@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>短线分份动量 · 回测审计</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#17283d;font:14px/1.6 system-ui,sans-serif}
+main{max-width:1360px;margin:auto;padding:28px 4vw 80px}header{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+h1,h2{letter-spacing:-.03em;margin:12px 0}h1{font-size:28px}h2{font-size:19px;margin-top:28px}
+#state{background:#fff1cb;color:#804400;padding:8px 14px;font-weight:700;border-radius:5px}
+#context,#overview{margin:10px 0;color:#456078}select{font:inherit;padding:7px;background:white;border:1px solid #bacad7}
+section,details{background:white;border:1px solid #dbe1e7;border-radius:8px;margin:12px 0;padding:12px;overflow:auto}
+table{border-collapse:collapse;min-width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{text-align:right;border-bottom:1px solid #edf0f4;padding:7px 10px}th{color:#52677d;font-size:12px}
+td:first-child,th:first-child{text-align:left}tr[data-i]{cursor:pointer}tr[data-i]:hover,.active{background:#e4f3ef}
+#summary{display:flex;flex-wrap:wrap;gap:12px 26px}strong{display:block;font-size:19px}
+pre{white-space:pre-wrap;word-break:break-all}summary{cursor:pointer}small{color:#52677d}
+</style>
+<script>__PLOTLY__</script>
+<main>
+<header><h1>永续合约 · 短线分份动量</h1><div id="state"></div></header>
+<div id="context"></div>
+<div id="overview"></div>
+<label>标的、本金与路径 <select id="paths"></select></label>
+<section id="summary"></section>
+<details><summary>冻结参数、数据质量与撮合假设</summary><pre id="freeze"></pre></details>
+<section><div id="wealth"></div><div id="drawdown"></div><div id="ledgers"></div>
+<small>净值与三账本按小时展示。收益与最大回撤使用本段期初和全部分钟权益。时间均为 UTC。</small></section>
+<h2>分段对照</h2>
+<section id="compare"></section>
+<h2>小时行情与成交</h2>
+<section><div id="price"></div><div id="notes"></div></section>
+<h2>月度收益与资金归因</h2>
+<section id="months"></section><section id="metrics"></section>
+<details><summary>分档成交、交易时长与期末状态</summary><pre id="audit"></pre></details>
+<details><summary>逐笔成交、资金费与划转</summary><section id="fills"></section></details>
+</main>
+<script>
+const {run,frozen,bars}=__DATA__;
+const el=id=>document.getElementById(id), date=ns=>new Date(Number(ns)/1e6).toISOString().slice(0,10);
+const fmt=(v,percent=false)=>v==null?'无样本':Number(v*(percent?100:1)).toLocaleString('zh-CN',{maximumFractionDigits:percent?3:6})+(percent?'%':'');
+const pct=v=>fmt(v,true),period=p=>p==='development'?'开发段':'样本外';
+const colors=['#097565','#a24724','#4868ad','#997136','#9347a2','#587285'];
+el('state').textContent=run.diagnostic?'开发诊断 · 模拟盘口 · 未使用样本外':'正式回放 · 对账通过';
+el('context').textContent=date(run.start)+' 至 '+date(run.end)+'（右端为结算边界） · 预热至 '+date(run.warmup)+' · NautilusTrader '+run.engine+' · '+run.run_id;
+el('overview').textContent=Object.entries(frozen.symbols).map(([s,m])=>s+'  校准 '+m.before+' → '+m.after+'  · 缺失盘口 '+m.missing_bbo+'  · '+m.rules_source).join('  /  ')+'  ｜ 15 倍 · 200 ms 延迟 · 自适应 / 止损优先';
+el('freeze').textContent=JSON.stringify(frozen,null,2);
+function table(id,columns,rows){
+ const t=document.createElement('table');
+ [columns,...rows].forEach((r,i)=>{
+ const tr=t.insertRow();r.forEach(v=>{const cell=document.createElement(i?'td':'th');cell.textContent=v;tr.appendChild(cell)});
+ if(id==='compare'&&i){tr.dataset.i=r[0];tr.onclick=()=>{el('paths').value=r[0];show()}}
+ });el(id).replaceChildren(t)
+}
+const rows=[];
+run.paths.forEach(p=>{
+ el('paths').add(new Option(p.id,p.id));
+ Object.entries(p.metrics).forEach(([k,m])=>rows.push([p.id,period(k),fmt(m.initial),fmt(m.wealth),pct(m.return),pct(m.drawdown),m.closed,pct(m.win_rate),pct(m.miss_rate),fmt(m.difference)]));
+});
+table('compare',['路径（点击切换）','区间','期初','期末','收益','最大回撤','平仓','净胜率','踏空率','差额'],rows);
+function chart(id,title,traces,height){
+ Plotly.react(id,traces,{title:{text:title,x:.02,font:{size:15}},height,margin:{l:82,r:25,t:50,b:38},colorway:colors,
+ xaxis:{type:'date',rangeslider:{visible:false}},yaxis:{gridcolor:'#e8edf2',fixedrange:false},legend:{orientation:'h',y:1.15},
+ hovermode:'closest',dragmode:'zoom'},{responsive:true,displaylogo:false,scrollZoom:true})
+}
+function show(){
+ const p=run.paths.find(p=>p.id===el('paths').value), m=p.metrics.oos||p.metrics.development;
+ document.querySelectorAll('tr[data-i]').forEach(r=>r.classList.toggle('active',r.dataset.i===p.id));
+ el('summary').replaceChildren();
+ const metrics={'区间':p.metrics.oos?'样本外':'开发段','期末总财富 USDT':fmt(m.wealth),'收益率':pct(m.return),'最大回撤':pct(m.drawdown),'已平仓':m.closed,'净胜率':pct(m.win_rate),'踏空率':pct(m.miss_rate),'强平':m.liquidations,'消耗份数':m.consumed,'对账差额':fmt(m.difference)};
+ Object.entries(metrics).forEach(([k,v])=>{const d=document.createElement('div');d.textContent=k;const s=document.createElement('strong');s.textContent=v;d.appendChild(s);el('summary').appendChild(d)});
+ const line=(a,i,name)=>({x:a.curve.map(r=>r[0]),y:a.curve.map(r=>Number(r[i])),type:'scatter',mode:'lines',name});
+ const paths=run.paths.filter(q=>q.symbol===p.symbol&&q.capital===p.capital&&(['adaptive','stop_first'].includes(q.path)||q.id===p.id));
+ chart('wealth','总财富 E · USDT',paths.map(q=>line(q,1,q.path)),285);
+ chart('drawdown','分段回撤 %',[{...line(p,2,'回撤'),fill:'tozeroy',line:{color:colors[1]}}],175);
+ chart('ledgers','三账本 · USDT',['场内权益 A','储备 V','已提现 W'].map((n,i)=>line(p,i+3,n)),230);
+ const b=bars[p.symbol],traces=[{type:'candlestick',name:p.symbol,x:b.map(x=>x[0]/1e6),open:b.map(x=>+x[1]),high:b.map(x=>+x[2]),low:b.map(x=>+x[3]),close:b.map(x=>+x[4])}];
+ const fills=p.events.filter(e=>e.kind==='fill');
+ ['pulse','entry1','entry2','entry3','stop','take','cleanup','liquidation','withdraw','topup'].forEach((name,i)=>{
+ const a=p.events.filter(e=>(e.role||e.kind)===name);
+ if(a.length)traces.push({name,mode:'markers',type:'scatter',x:a.map(e=>e.ts/1e6),
+ y:a.map(e=>+(e.price??b.find(x=>x[0]>=+e.ts)?.[4]??b.at(-1)[4])),
+ text:a.map(e=>[name,e.ts+' ns',e.price,e.qty,e.amount,e.order].filter(Boolean).join(' · ')),hoverinfo:'text',
+ marker:{symbol:i===0?'triangle-up':i>=8?'star':'circle',color:colors[i%6],size:i===0?6:10}})
+ });
+ chart('price',p.symbol+' · 1H',traces,520);
+ el('notes').textContent=(fills.length?fills.length+' 笔成交，首笔 '+fills[0].ts+'，末笔 '+fills.at(-1).ts:'零成交')+
+ ' · 期末净仓 '+p.terminal.net+' · 未结束委托 '+Object.keys(p.terminal.pending).length+(p.terminal.halted?' · 已提前停机':'')+
+ (paths.length>=2&&JSON.stringify(paths[0].curve)===JSON.stringify(paths[1].curve)?' · 两条主路径小时曲线相同':'');
+ const entries=Object.entries(p.metrics);
+ table('months',['区间','月份','收益率'],entries.flatMap(([k,m])=>Object.entries(m.monthly).map(([mo,v])=>[period(k),mo,pct(v)])));
+ table('metrics',['区间','通过','过滤','跳过','毛盈亏','Maker','Taker','资金费','浮盈亏','取整损耗','补份','提现','跨界平仓'],entries.map(([k,m])=>[period(k),m.counts.signal||0,['daily','wick','funding_filter'].reduce((a,x)=>a+(m.counts[x]||0),0),m.counts.skip||0,...[m.gross,m.maker,m.taker,m.funding,m.floating,m.rounding_loss,m.topup,m.withdrawn].map(v=>fmt(v)),m.cross_boundary]));
+ el('audit').textContent=JSON.stringify({terminal:p.terminal,metrics:p.metrics},null,2);
+ table('fills',['时间 ns','事件','价格 / 标记','数量 / 净仓','费用 / 划转','订单'],p.events.filter(e=>['fill','withdraw','topup','funding'].includes(e.kind)).map(e=>[e.ts,e.role||e.kind,e.price||e.mark,e.qty||e.net,e.fee||e.amount,e.order||e.transfer_id]));
+}
+el('paths').onchange=show;show();
+</script>
+</html>
