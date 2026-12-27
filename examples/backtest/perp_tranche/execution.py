@@ -304,6 +304,9 @@ class Short(Strategy):
 
     def _decide(self, event: dict) -> None:
         ts = event["ts"]
+        if ts in self.trial.excluded:
+            self.events.append({"ts": ts, "kind": "skip", "group": ts, "reason": "excluded"})
+            return
         if self.active or self.vault.halted or self.vault.pending or ts >= self.trial.stop:
             self.record(
                 ts,

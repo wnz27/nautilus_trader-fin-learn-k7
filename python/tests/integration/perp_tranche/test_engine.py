@@ -51,6 +51,7 @@ from examples.backtest.perp_tranche.risk import Rules
 from examples.backtest.perp_tranche.risk import Thresholds
 from examples.backtest.perp_tranche.risk import budget
 from examples.backtest.perp_tranche.risk import transfer
+from examples.backtest.perp_tranche.robustness import winners
 from examples.backtest.perp_tranche.sensitivity import attach
 from examples.backtest.perp_tranche.signals import Settings
 from nautilus_trader.model import FundingRateUpdate
@@ -998,6 +999,43 @@ def test_combined_risk_and_settlement_rules(percent: int, run_path: Callable[...
     submitted = sum(e["price"] * e["qty"] for e in result.events if e["kind"] == "submit")
     assert plan["budget"] == 400 * percent
     assert 0 < submitted == plan["budget"] - plan["loss"] <= plan["budget"]
+
+
+def test_winner_ranking_uses_exact_net_pnl_then_signal_time() -> None:
+    """Exclude only profitable groups, retaining distinctions smaller than float precision."""
+    trades = [
+        {"group": t, "net": pnl}
+        for t, pnl in enumerate(("0", "-1", "2", "2.0", "2.0000000000000001", "10", "1", ".5"))
+    ]
+    assert winners(list(reversed(trades))) == [5, 4, 2, 3, 6]
+    assert winners(trades[:3]) == [2]
+
+
+def test_exclusion_precedes_sizing_and_cannot_cross_the_split(
+    run_path: Callable[..., Result],
+) -> None:
+    """Keep the signal observable but suppress every order associated with it."""
+    data = scenario(1, [bar(DECISION + MINUTE, 111, 112, 110, 111, 10000)])
+    excluded = frozenset({DECISION})
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, excluded=excluded)
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, diagnostic=True, until=BASE + 246 * DAY, excluded=excluded)
+    result = run_path(
+        **data,
+        diagnostic=True,
+        excluded=excluded,
+        allocation=Allocation.TOPUP,
+        adaptive=AdaptiveRisk(),
+    )
+    assert any(e["kind"] == "signal" and e["ts"] == DECISION for e in result.events)
+    assert [e["ts"] for e in result.events if e.get("reason") == "excluded"] == [DECISION]
+    assert not any(e["kind"] in ("risk", "plan", "submit", "fill") for e in result.events)
+    assert result.points[-1].wealth == 1000
+    unmodified = run_path(**data, diagnostic=True)
+    other = run_path(**data, diagnostic=True, excluded=frozenset({DECISION - HOUR}))
+    assert unmodified.points == other.points
+    assert any(e["kind"] == "fill" for e in other.events)
 
 
 def test_adaptive_budget_uses_the_tighter_limit() -> None:

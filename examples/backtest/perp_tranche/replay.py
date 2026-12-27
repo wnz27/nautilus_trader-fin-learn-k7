@@ -430,6 +430,7 @@ class Trial(NamedTuple):
     stop: int
     diagnostic: bool
     adaptive: AdaptiveRisk | None = None
+    excluded: frozenset[int] = frozenset()
 
 
 class Result(NamedTuple):
@@ -603,21 +604,22 @@ def replay(
     thresholds: Thresholds = DEFAULT_THRESHOLDS,
     allocation: Allocation = Allocation.ORIGINAL,
     adaptive: AdaptiveRisk | None = None,
+    excluded: frozenset[int] = frozenset(),
 ) -> Result:
     """Build a fresh venue, verify the prefix and sample before engine shutdown."""
     if adaptive is not None and allocation != Allocation.TOPUP:
         raise ValueError("adaptive risk requires graded top-ups")
-    if (thresholds != DEFAULT_THRESHOLDS or allocation != Allocation.ORIGINAL) and (
+    if (excluded or thresholds != DEFAULT_THRESHOLDS or allocation != Allocation.ORIGINAL) and (
         not diagnostic or max(stop, until or stop) > warmup + 245 * DAY
     ):
-        raise ValueError("alternative transfers require a development diagnostic")
+        raise ValueError("alternative transfers and exclusions require a development diagnostic")
     if not diagnostic and (
         tape.arrivals is not None or tape.flow or tape.spreads or tape.costs != Costs()
     ):
         raise ValueError("arrival books require a development diagnostic")
     engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
     vault = Vault(capital, settings.parts, thresholds, allocation)
-    strategy = Short(Trial(tape, settings, vault, warmup, stop, diagnostic, adaptive))
+    strategy = Short(Trial(tape, settings, vault, warmup, stop, diagnostic, adaptive, excluded))
     item = tape.item
     impact = Impact(strategy)
     engine.add_venue(
