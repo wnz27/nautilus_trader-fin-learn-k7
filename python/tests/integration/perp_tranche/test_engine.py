@@ -24,6 +24,7 @@ from unittest.mock import patch
 
 import pytest
 
+from examples.backtest.perp_tranche.allocation import equivalent
 from examples.backtest.perp_tranche.audit import summary
 from examples.backtest.perp_tranche.catalog import PERIODS
 from examples.backtest.perp_tranche.catalog import contract
@@ -44,7 +45,13 @@ from examples.backtest.perp_tranche.replay import Trial
 from examples.backtest.perp_tranche.replay import calibration
 from examples.backtest.perp_tranche.replay import compare_prefix
 from examples.backtest.perp_tranche.replay import replay
+from examples.backtest.perp_tranche.risk import AdaptiveRisk
+from examples.backtest.perp_tranche.risk import Allocation
 from examples.backtest.perp_tranche.risk import Rules
+from examples.backtest.perp_tranche.risk import Thresholds
+from examples.backtest.perp_tranche.risk import budget
+from examples.backtest.perp_tranche.risk import transfer
+from examples.backtest.perp_tranche.sensitivity import attach
 from examples.backtest.perp_tranche.signals import Settings
 from nautilus_trader.model import FundingRateUpdate
 from nautilus_trader.model import MarkPriceUpdate
@@ -925,6 +932,184 @@ def test_impact_uses_prior_liquidity_on_gap(
     assert costs[0] < costs[1]
 
 
+def test_transfer_cutoffs_and_disabled_legs() -> None:
+    """Apply strict top-up and inclusive withdrawal to one unit, never total capital."""
+    unit = Decimal(400)
+    reserve = Decimal(1600)
+    limits = Thresholds(Decimal(".16"), Decimal("2.9"))
+    assert transfer(Decimal("63.99"), unit, reserve, limits) == Decimal("336.01")
+    assert transfer(Decimal("63.99"), unit, Decimal(336), limits) is None
+    assert transfer(Decimal(64), unit, reserve, limits) == 0
+    assert transfer(Decimal("1159.99"), unit, reserve, limits) == 0
+    assert transfer(Decimal(1160), unit, reserve, limits) == -760
+    assert transfer(Decimal(59), unit, reserve, Thresholds(topup=None)) == 0
+    assert transfer(Decimal(1200), unit, reserve, Thresholds(withdraw=None)) == 0
+
+
+def test_alternative_transfers_are_diagnostic_only() -> None:
+    """Changing a transfer rule cannot start a formal run."""
+    data = scenario(1, [bar(DECISION + MINUTE, 112, 112, 112, 112, 1000)])
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, thresholds=Thresholds(topup=None))
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, diagnostic=True, until=BASE + 246 * DAY, thresholds=Thresholds(topup=None))
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, allocation=Allocation.FIXED)
+
+
+def test_equivalence_requires_every_settlement_including_no_ops() -> None:
+    """A newly active threshold or different transfer size must start a fresh path."""
+    unit = Decimal(100)
+    history: list[tuple[Decimal, Decimal, Decimal | None]] = [
+        (Decimal(16), unit, Decimal(0)),
+        (Decimal(12), unit, Decimal(22)),
+        (Decimal(4), Decimal(78), None),
+    ]
+    assert equivalent(history, unit, Thresholds(), Allocation.TOPUP)
+    assert not equivalent(history, unit, Thresholds(Decimal(".17")), Allocation.TOPUP)
+    assert not equivalent(history, unit, Thresholds(), Allocation.ORIGINAL)
+    assert not equivalent(history, unit, Thresholds(topup=None), Allocation.TOPUP)
+
+
+def test_risk_budgets_never_borrow_from_the_reserve() -> None:
+    """A fixed cap cannot overcome insufficient free margin or grow with profits."""
+    capital, unit = Decimal(1000), Decimal(200)
+    for policy, expected in [(Allocation.FIXED, 400), (Allocation.MATCHED, 2955)]:
+        ceiling = policy.ceiling(capital, unit)
+        assert budget(unit * 2, ceiling) == expected
+        assert budget(Decimal(10), ceiling) == Decimal("147.75")
+
+
+@pytest.mark.parametrize("percent", [2, 3, 4, 5])
+def test_combined_risk_and_settlement_rules(percent: int, run_path: Callable[..., Result]) -> None:
+    """Apply the cap to all entries together, grade deficits and sweep all excess."""
+    policy = Allocation(f"graded_cap_{percent}")
+    unit = Decimal(200)
+    assert transfer(Decimal(24), unit, unit, allocation=policy) == 44
+    assert transfer(Decimal(15), unit, unit, allocation=policy) == Decimal("92.5")
+    assert transfer(Decimal(14), unit, unit, allocation=policy) == 186
+    assert transfer(Decimal(600), unit, unit, allocation=policy) == -400
+    assert budget(Decimal(10), policy.ceiling(unit * 5, unit)) == Decimal("147.75")
+    data = scenario(1, [bar(DECISION + MINUTE, 112, 112, 112, 112, 1000)])
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, diagnostic=True, until=BASE + 246 * DAY, allocation=policy)
+    result = run_path(**data, diagnostic=True, allocation=policy)
+    (plan,) = [e for e in result.events if e["kind"] == "plan"]
+    submitted = sum(e["price"] * e["qty"] for e in result.events if e["kind"] == "submit")
+    assert plan["budget"] == 400 * percent
+    assert 0 < submitted == plan["budget"] - plan["loss"] <= plan["budget"]
+
+
+def test_adaptive_budget_uses_the_tighter_limit() -> None:
+    """Bound the whole group, including independent volatility and drawdown controls."""
+    rule = AdaptiveRisk()
+    ref = Decimal(".01")
+    assert rule.rate(ref, ref, Decimal(0)) == Decimal(".03")
+    assert rule.rate(ref / 2, ref, Decimal(0)) == Decimal(".04")
+    assert rule.rate(ref / 2, ref, Decimal(".075")) == Decimal(".025")
+    assert rule.rate(ref / 2, ref, Decimal(".2")) == Decimal(".02")
+    assert rule.rate(ref * 2, ref, Decimal(0)) == Decimal(".02")
+    assert AdaptiveRisk(days=0).rate(ref * 2, None, Decimal(0)) == Decimal(".04")
+    assert AdaptiveRisk(floor_at=None).rate(ref, ref, Decimal(".2")) == Decimal(".03")
+
+
+def test_adaptive_risk_freezes_at_signal(run_path: Callable[..., Result]) -> None:
+    """Exclude the current hour from the reference and ignore later quote-window bars."""
+    t = DECISION
+    data = scenario(1, [bar(t + 2 * HOUR + MINUTE, 112, 112, 112, 112, 1000)], 2 * HOUR)
+    tape = data["tape"]
+    tape.bars[HOUR][:0] = [
+        native_bar(tape.item, bar(BASE - i * HOUR, 100, 101, 99, 100), HOUR)
+        for i in range(48, -1, -1)
+    ]
+    tape.bars[HOUR].append(native_bar(tape.item, bar(t + HOUR, 112, 200, 50, 112), HOUR))
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data, allocation=Allocation.TOPUP, adaptive=AdaptiveRisk(days=1))
+    with pytest.raises(ValueError, match="graded"):
+        replay(**data, diagnostic=True, adaptive=AdaptiveRisk(days=1))
+    result = run_path(
+        **data, diagnostic=True, allocation=Allocation.TOPUP, adaptive=AdaptiveRisk(days=1)
+    )
+    (risk,) = [e for e in result.events if e["kind"] == "risk"]
+    (plan,) = [e for e in result.events if e["kind"] == "plan"]
+    assert risk["ts"] == t < plan["ts"]
+    assert risk["reference"] == Decimal(".02")
+    assert risk["peak"] == risk["wealth"] == 1000
+    assert plan["budget"] == 1000 * risk["rate"] / Decimal(".025")
+
+
+def test_graded_transfers_round_down_and_check_only_the_requested_amount() -> None:
+    """At each boundary move only the configured share of the gap."""
+    unit = Decimal(100)
+    limits = Thresholds(Decimal(".2"), Decimal(3))
+    for cash, amount in [(20, 0), (15, "21.25"), (10, 45), (9, 91)]:
+        assert transfer(Decimal(cash), unit, unit, limits, Allocation.TOPUP) == Decimal(amount)
+    for cash, amount in [(299, 0), (300, -50), (350, -125), (400, -300)]:
+        assert transfer(Decimal(cash), unit, unit, limits, Allocation.WITHDRAW) == amount
+    cash = Decimal("15.00000001")
+    assert transfer(cash, unit, Decimal("21.25"), limits, Allocation.TOPUP) == Decimal(
+        "21.24999999"
+    )
+    assert transfer(cash, unit, Decimal(21), limits, Allocation.TOPUP) is None
+
+
+@pytest.mark.parametrize(("price", "policy"), [(105, Allocation.TOPUP), (118, Allocation.WITHDRAW)])
+def test_partial_transfers_reconcile_the_actual_balance(
+    price: int, policy: Allocation, run_path: Callable[..., Result]
+) -> None:
+    """A partial adjustment must preserve wealth without resetting the account to one unit."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 2 * MINUTE, price, price + 1, price - 1, price, 10000),
+            bar(t + 3 * MINUTE, price, price + 1, price - 1, price, 10000),
+        ],
+    )
+    limits = Thresholds(Decimal(".2"), Decimal("1.5"))
+    r = run_path(**data, diagnostic=True, thresholds=limits, allocation=policy)
+    (e,) = [e for e in r.events if e["kind"] in ("topup", "withdraw")]
+    assert r.points[-1].account == e["after"] == e["before"] + e["amount"]
+    assert e["after"] != 200
+    assert r.points[-1].wealth == 800 + e["before"]
+
+
+def test_fixed_risk_caps_actual_submissions(run_path: Callable[..., Result]) -> None:
+    """A 1% stop budget on 1,000 USDT allows 400 USDT before lot rounding."""
+    data = scenario(1, [bar(DECISION + MINUTE, 112, 112, 112, 112, 1000)])
+    result = run_path(**data, diagnostic=True, allocation=Allocation.FIXED)
+    (plan,) = [e for e in result.events if e["kind"] == "plan"]
+    orders = [e for e in result.events if e["kind"] == "submit"]
+    assert plan["budget"] == Decimal(400)
+    assert sum(o["price"] * o["qty"] for o in orders) == plan["budget"] - plan["loss"]
+
+
+@pytest.mark.parametrize(("price", "kind"), [(105, "topup"), (118, "withdraw")])
+def test_thresholds_reallocate_after_settlement_without_changing_wealth(
+    price: int, kind: str, run_path: Callable[..., Result]
+) -> None:
+    """An earlier transfer resets cash to one unit without creating or losing wealth."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 2 * MINUTE, price, price + 1, price - 1, price, 10000),
+            bar(t + 3 * MINUTE, price, price + 1, price - 1, price, 10000),
+        ],
+    )
+    base = run_path(**data, diagnostic=True)
+    limits = Thresholds(Decimal(".2"), Decimal("1.5"))
+    changed = run_path(**data, diagnostic=True, thresholds=limits)
+    (settlement,) = [e for e in changed.events if e["kind"] == "group_end"]
+    (event,) = [e for e in changed.events if e["kind"] == kind]
+    assert settlement["ts"] == event["ts"]
+    assert settlement["cash"] == event["before"] == base.points[-1].account
+    assert changed.points[-1].account == event["after"] == 200
+    assert changed.points[-1].wealth == base.points[-1].wealth
+
+
 def test_arrival_model_is_diagnostic_only() -> None:
     """Never apply a development-only book sample to formal replay."""
     data = scenario(1, [bar(DECISION + MINUTE, 112, 112, 112, 112, 1000)])
@@ -994,3 +1179,50 @@ def test_fresh_spread_precedes_stop_minute(run_path: Callable[..., Result]) -> N
         }
         (cost,) = [e for e in run_path(**data, diagnostic=True).events if e["kind"] == "friction"]
         assert cost["spread"] == Decimal(expected)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_signed_flow_never_fills_from_wrong_aggressor(
+    side: int, run_path: Callable[..., Result]
+) -> None:
+    """The minute trades through, but only another side traded after arrival."""
+    t = DECISION
+    data = scenario(
+        side,
+        [
+            bar(t + MINUTE, 112, 112, 110, 110, 1000)
+            if side == 1
+            else bar(t + MINUTE, 88, 90, 88, 90, 1000)
+        ],
+    )
+    tape = data["tape"]
+    tape.arrivals = {}
+    levels = {}
+    for price in range(870, 1130):
+        levels[str(side * price)] = [0, 0]
+        levels[str(-side * price)] = [0, 5000]
+    attach(
+        tape,
+        {"flow": {str(t + MINUTE): [t, t + 500 * MS, levels]}, "spread": {}},
+        BASE,
+        data["stop"],
+    )
+    result = run_path(**data, diagnostic=True)
+    assert any(e["kind"] == "trade_flow" for e in result.events)
+    assert not any(e["kind"] == "fill" for e in result.events)
+
+
+def test_evidence_rejects_future_or_invalid_inputs() -> None:
+    """Hour cutoffs and non-negative lot counts are mandatory for the grid."""
+    t = DECISION
+    data = scenario(1, [bar(t + MINUTE, 112, 112, 110, 110, 1000)])
+    for sent, n in [(t + MINUTE, 1), (t, -1)]:
+        with pytest.raises(ValueError, match="trade window"):
+            attach(
+                data["tape"],
+                {"flow": {str(t + MINUTE): [t, sent, {"1120": [1, n]}]}, "spread": {}},
+                BASE,
+                data["stop"],
+            )
+    with pytest.raises(ValueError, match="spread"):
+        attach(data["tape"], {"flow": {}, "spread": {str(t): [t, 1]}}, BASE, data["stop"])

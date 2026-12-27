@@ -48,10 +48,14 @@ from .market import DAY
 from .market import HOUR
 from .market import MINUTE
 from .market import MS
+from .risk import DEFAULT_THRESHOLDS
 from .risk import LATENCY_NS
 from .risk import LEVERAGE
 from .risk import MAKER
+from .risk import AdaptiveRisk
+from .risk import Allocation
 from .risk import Rules
+from .risk import Thresholds
 from .risk import align
 from .signals import Settings
 from .signals import Signals
@@ -425,6 +429,7 @@ class Trial(NamedTuple):
     warmup: int
     stop: int
     diagnostic: bool
+    adaptive: AdaptiveRisk | None = None
 
 
 class Result(NamedTuple):
@@ -595,15 +600,24 @@ def replay(
     until: int | None = None,
     prefix: Result | None = None,
     before_oos: Callable[[], None] | None = None,
+    thresholds: Thresholds = DEFAULT_THRESHOLDS,
+    allocation: Allocation = Allocation.ORIGINAL,
+    adaptive: AdaptiveRisk | None = None,
 ) -> Result:
     """Build a fresh venue, verify the prefix and sample before engine shutdown."""
+    if adaptive is not None and allocation != Allocation.TOPUP:
+        raise ValueError("adaptive risk requires graded top-ups")
+    if (thresholds != DEFAULT_THRESHOLDS or allocation != Allocation.ORIGINAL) and (
+        not diagnostic or max(stop, until or stop) > warmup + 245 * DAY
+    ):
+        raise ValueError("alternative transfers require a development diagnostic")
     if not diagnostic and (
         tape.arrivals is not None or tape.flow or tape.spreads or tape.costs != Costs()
     ):
         raise ValueError("arrival books require a development diagnostic")
     engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
-    vault = Vault(capital, settings.parts)
-    strategy = Short(Trial(tape, settings, vault, warmup, stop, diagnostic))
+    vault = Vault(capital, settings.parts, thresholds, allocation)
+    strategy = Short(Trial(tape, settings, vault, warmup, stop, diagnostic, adaptive))
     item = tape.item
     impact = Impact(strategy)
     engine.add_venue(

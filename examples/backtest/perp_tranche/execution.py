@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from decimal import ROUND_HALF_EVEN
 from decimal import Decimal
 from functools import wraps
+from statistics import median
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import NamedTuple
@@ -36,7 +38,12 @@ from .catalog import candle
 from .market import DAY
 from .market import HOUR
 from .market import MINUTE
+from .risk import DEFAULT_THRESHOLDS
 from .risk import LATENCY_NS
+from .risk import STOP
+from .risk import AdaptiveRisk
+from .risk import Allocation
+from .risk import Thresholds
 from .risk import budget
 from .risk import protection
 from .risk import transfer
@@ -62,9 +69,19 @@ class Point(NamedTuple):
 class Vault(SimulationModule):
     """Apply transfers only after the venue has finalized the group."""
 
-    def __init__(self, capital: Decimal, parts: int) -> None:
+    def __init__(
+        self,
+        capital: Decimal,
+        parts: int,
+        thresholds: Thresholds = DEFAULT_THRESHOLDS,
+        allocation: Allocation = Allocation.ORIGINAL,
+    ) -> None:
         """Allocate one tranche to the venue and keep all others outside."""
+        self.capital = capital
         self.unit = capital / parts
+        self.allocation = allocation
+        self.ceiling = allocation.ceiling(capital, self.unit)
+        self.thresholds = thresholds
         self.reserve = capital - self.unit
         self.withdrawn = Decimal(0)
         self.pending: dict | None = None
@@ -77,7 +94,7 @@ class Vault(SimulationModule):
         if self.pending or ts <= self.last or self.halted:
             return []
         self.last = ts
-        amount = transfer(cash, self.unit, self.reserve)
+        amount = transfer(cash, self.unit, self.reserve, self.thresholds, self.allocation)
         if amount is None:
             self.events.append(
                 {"ts": ts, "kind": "exhausted", "cash": cash, "reserve": self.reserve}
@@ -120,13 +137,17 @@ class Vault(SimulationModule):
         if outcome.applied:
             self.reserve -= max(event["amount"], Decimal(0))
             self.withdrawn -= min(event["amount"], Decimal(0))
-            event.update(after=self.unit, reserve=self.reserve, withdrawn=self.withdrawn)
+            event.update(
+                after=event["before"] + event["amount"],
+                reserve=self.reserve,
+                withdrawn=self.withdrawn,
+            )
         else:
             event.update(kind="transfer_failed", error=outcome.error)
             self.halted = True
         self.events.append(event)
         s = self.strategy
-        if outcome.applied and s.cash() != self.unit:
+        if outcome.applied and s.cash() != event["after"]:
             raise ValueError(f"unreconciled adjustment at {event['ts']}")
         if event["ts"] == s.mark_time:
             s.value(s.mark_time)
@@ -175,6 +196,10 @@ class Short(Strategy):
         self.vault.strategy = self
         self.events = self.vault.events
         self.points: list[Point] = []
+        self.adaptive: AdaptiveRisk | None = config.adaptive
+        self.volatility: deque[Decimal] = deque(
+            maxlen=self.adaptive.days * 24 if self.adaptive else 0
+        )
         self.signals = Signals(self.rules.tick, self.params)
         self.live: dict[ClientOrderId, str] = {}
         self.submissions: dict[ClientOrderId, int] = {}
@@ -219,7 +244,7 @@ class Short(Strategy):
             self.record(ts, "funding", rate=rate, mark=self.mark, net=self.net, amount=amount)
         if not self.active or has_positions or self.net or self.live or self.waiting:
             return False
-        self.record(ts, "group_end", filled=self.first is not None)
+        self.record(ts, "group_end", filled=self.first is not None, cash=self.cash())
         self.active = False
         return True
 
@@ -274,6 +299,8 @@ class Short(Strategy):
                 self.events.append(event)
                 if event["kind"] == "signal":
                     self._decide(event)
+            if self.adaptive and self.adaptive.days:
+                self.volatility.append(self.signals.atr / b.close)
 
     def _decide(self, event: dict) -> None:
         ts = event["ts"]
@@ -296,6 +323,8 @@ class Short(Strategy):
         self.limits = None
         self.signal = event
         self.side = event["side"]
+        if self.adaptive:
+            self._set_risk(ts, self.adaptive)
         quote = self.trial.tape.quotes.get(ts)
         if quote is None:
             if not self.trial.diagnostic:
@@ -311,6 +340,31 @@ class Short(Strategy):
         else:
             self.quote = quote
             self._alert("quote", quote[0])
+
+    def _set_risk(self, ts: int, rule: AdaptiveRisk) -> None:
+        """Freeze the group budget at confirmation, before any quote or fill arrives."""
+        if len(self.volatility) != rule.days * 24:
+            raise ValueError("incomplete volatility window")
+        current = self.signal["atr"] / self.signal["price"]
+        reference = median(self.volatility) if self.volatility else None
+        vault = self.vault
+        wealth = self.cash() + vault.reserve + vault.withdrawn
+        peak = max(
+            vault.capital, wealth, max((p.wealth for p in self.points if p.ts < ts), default=wealth)
+        )
+        drawdown = (peak - wealth) / peak
+        rate = rule.rate(current, reference, drawdown)
+        vault.ceiling = vault.capital * rate / STOP
+        self.record(
+            ts,
+            "risk",
+            current=current,
+            reference=reference,
+            wealth=wealth,
+            peak=peak,
+            drawdown=drawdown,
+            rate=rate,
+        )
 
     def _alert(self, action: str, ts: int) -> None:
         self.clock.set_time_alert_ns(f"{action}-{self.group}", ts, callback=self.on_time_event)
@@ -343,7 +397,13 @@ class Short(Strategy):
         first = Decimal(bid if self.side == 1 else ask)
         free = self._account().balance_free(USDT).as_decimal()
         plan = self.rules.split(
-            free, self.cash(), self.side, first, self.signal["price"], self.signal["atr"]
+            free,
+            self.cash(),
+            self.side,
+            first,
+            self.signal["price"],
+            self.signal["atr"],
+            self.vault.ceiling,
         )
         if not plan:
             self.active = False
@@ -353,8 +413,8 @@ class Short(Strategy):
             ts,
             "plan",
             legs=len(plan),
-            budget=budget(free),
-            loss=budget(free) - sum(p * q for p, q in plan),
+            budget=budget(free, self.vault.ceiling),
+            loss=budget(free, self.vault.ceiling) - sum(p * q for p, q in plan),
         )
         self._alert("expire", ts + 2 * HOUR)
         for i, (price, qty) in enumerate(plan, 1):
