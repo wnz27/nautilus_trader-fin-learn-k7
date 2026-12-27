@@ -57,12 +57,24 @@ class Signals:
         self.ema: Decimal | None = None
         self.allowed = {1: False, -1: False}
         self.rate = Decimal(0)
+        self.rate_visible_ns: int | None = None
+        self.next_rate: tuple[int, Decimal] | None = None
         self.volumes: deque[Decimal] = deque(maxlen=20)
         self.veto: deque[dict[int, bool]] = deque(maxlen=2)
         self.hours: deque[Candle] = deque(maxlen=20)
         self.ranges: list[Decimal] = []
         self.atr = Decimal(0)
         self.pending: list[tuple[Candle, list[Candle], int]] = []
+
+    def observe_rate(self, rate: Decimal, visible_ns: int | None) -> None:
+        """Queue a published rate for the first eligible hourly close."""
+        if visible_ns is not None:
+            self.next_rate = (visible_ns, rate)
+
+    def _apply_rate(self, ts: int) -> None:
+        if self.next_rate and self.next_rate[0] <= ts:
+            self.rate_visible_ns, self.rate = self.next_rate
+            self.next_rate = None
 
     def four_hour(self, b: Candle) -> None:
         """Evaluate the wick veto before adding this candle to its volume baseline."""
@@ -96,6 +108,7 @@ class Signals:
 
     def hour(self, b: Candle, active: bool = True) -> list[dict]:
         """Resolve earlier anchors before adding a pulse from the current candle."""
+        self._apply_rate(b.ts)
         previous = self.hours[-1].close if self.hours else b.open
         tr = max(b.high, previous) - min(b.low, previous)
         baseline = self.atr
@@ -145,6 +158,8 @@ class Signals:
                     "side": side,
                     "price": b.close,
                     "atr": self.atr,
+                    "filter_rate": self.rate,
+                    "filter_visible_ns": self.rate_visible_ns,
                 }
             )
         if pulse:

@@ -188,6 +188,8 @@ class Short(Strategy):
         self.first: int | None = None
         self.net = Decimal(0)
         self.average = Decimal(0)
+        self.open_cost = Decimal(0)
+        self.realized_gross = Decimal(0)
         self.error = ""
         self.exiting = False
         self.retry_cleanup = False
@@ -248,10 +250,12 @@ class Short(Strategy):
 
     @checked
     def on_funding_rate(self, funding_rate: FundingRateUpdate) -> None:
-        """Make the rate visible now and defer cash attribution until settlement."""
-        self.signals.rate = funding_rate.rate
-        self.settlements[funding_rate.ts_init] = funding_rate.rate
-        self.record(funding_rate.ts_init, "rate", rate=funding_rate.rate)
+        """Settle at the boundary and gate the filter separately by publication time."""
+        ts = funding_rate.ts_init
+        visible = self.trial.tape.rate_visibility(ts, self.params)
+        self.signals.observe_rate(funding_rate.rate, visible)
+        self.settlements[ts] = funding_rate.rate
+        self.record(ts, "rate", rate=funding_rate.rate, visible_ns=visible)
 
     @checked
     def on_bar(self, bar: Bar) -> None:
@@ -441,14 +445,22 @@ class Short(Strategy):
                 return
             if not old:
                 self.first = ts
+                self.realized_gross = Decimal(0)
+
                 if not self.exiting:
                     self._alert("timeout", ts + DAY)
-            self.average = (self.average * abs(old) + price * qty) / abs(self.net)
+            self.open_cost += price * qty
+            self.average = self.open_cost / abs(self.net)
         else:
             if not old or old * self.net < 0:
                 self.error = f"reversal at {ts}"
                 return
-            gross = money(self.side * (price - self.average) * qty)
+            # Allocate the remaining basis on the final exit and round cumulative PnL once
+            cost = self.open_cost * qty / abs(old) if self.net else self.open_cost
+            self.open_cost -= cost
+            prior = money(self.realized_gross)
+            self.realized_gross += self.side * (price * qty - cost)
+            gross = money(self.realized_gross) - prior
             self.exiting = True
         liquidity = event.liquidity_side.name
         self.record(

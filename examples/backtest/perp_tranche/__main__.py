@@ -109,6 +109,7 @@ def main() -> None:
     experiment.add_argument("--snapshot", type=Path, required=True)
     experiment.add_argument("--runs", type=Path, required=True)
     experiment.add_argument("--diagnostic", action="store_true")
+    experiment.add_argument("--friction", type=Path, help="as-of arrival books (diagnostics only)")
     experiment.add_argument("--validation", type=Path)
     experiment.add_argument("--config", type=Path, required=True)
     rebuild = commands.add_parser("report")
@@ -136,6 +137,7 @@ def main() -> None:
                     args.validation,
                     json.loads(args.config.read_bytes()),
                     version(),
+                    args.friction,
                 )
     except (
         OSError,

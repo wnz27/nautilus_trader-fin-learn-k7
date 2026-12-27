@@ -34,11 +34,14 @@ from examples.backtest.perp_tranche.market import DAY
 from examples.backtest.perp_tranche.market import HOUR
 from examples.backtest.perp_tranche.market import INTERVAL
 from examples.backtest.perp_tranche.market import MINUTE
+from examples.backtest.perp_tranche.market import MS
 from examples.backtest.perp_tranche.market import Candle
 from examples.backtest.perp_tranche.market import aggregate
+from examples.backtest.perp_tranche.replay import Costs
 from examples.backtest.perp_tranche.replay import Result
 from examples.backtest.perp_tranche.replay import Tape
 from examples.backtest.perp_tranche.replay import Trial
+from examples.backtest.perp_tranche.replay import calibration
 from examples.backtest.perp_tranche.replay import compare_prefix
 from examples.backtest.perp_tranche.replay import replay
 from examples.backtest.perp_tranche.risk import Rules
@@ -252,6 +255,36 @@ def test_liquidation_mark_and_terminal_cash(run_path: Callable[..., Result]) -> 
     assert result.points[-1].account == result.terminal["cash"]
 
 
+@pytest.mark.parametrize("stress", [False, True])
+def test_liquidation_ioc_only_takes_available_close_volume(
+    stress: bool, run_path: Callable[..., Result]
+) -> None:
+    """Cancel an IOC remainder and liquidate again on the next mark."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 103, 103, 60),
+            bar(t + 2 * MINUTE, 104, 105, 103, 104, 10000),
+            bar(t + 3 * MINUTE, 111, 112, 110, 111, 10000),
+        ],
+    )
+
+    if stress:
+        data["settings"] = Settings(impact=Decimal(".0002"), taker=Decimal(".0005"))
+    result = run_path(**data)
+    exits = [
+        (e["ts"] - t, e["qty"], e["price"])
+        for e in result.events
+        if e["kind"] == "fill" and e["role"] == "liquidation"
+    ]
+    assert exits == [
+        (MINUTE, Decimal(15), Decimal("102.9" if stress else "103")),
+        (2 * MINUTE, Decimal("11.572"), Decimal("103.9" if stress else "104")),
+    ]
+    assert result.terminal["net"] == 0
+
+
 def test_partial_entries_and_partial_take_reconcile_exactly(
     run_path: Callable[..., Result],
 ) -> None:
@@ -276,6 +309,65 @@ def test_partial_entries_and_partial_take_reconcile_exactly(
         ]
         == 0
     )
+
+
+def test_partial_take_late_entries_and_split_cleanup_reconcile(
+    run_path: Callable[..., Result],
+) -> None:
+    """Carry fractional cost through a partial exit, late entries and three cleanup fills."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 32),
+            bar(t + 2 * MINUTE, 115, 116, 110, 111, 1),
+            bar(t + 3 * MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 4 * MINUTE, 111, 112, 110, 111, 10000),
+        ],
+    )
+    result = run_path(**data)
+    assert result.terminal["net"] == 0
+    metrics = summary(result.events, result.points, BASE, data["stop"], Decimal(1000), Decimal(0))
+    assert metrics["gross"] == Decimal("-5.6836")
+    assert metrics["difference"] == 0
+
+
+def test_marketable_take_profit_is_an_unexpected_taker(run_path: Callable[..., Result]) -> None:
+    """Flag a resting-intent take that crosses the book on arrival."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 110, 120, 110, 117, 10000),
+            bar(t + 2 * MINUTE, 111, 112, 110, 111, 10000),
+        ],
+    )
+    result = run_path(**data)
+    fills = [e for e in result.events if e["kind"] == "fill"]
+    flagged = [(e["role"], e["liquidity"]) for e in fills if e["unexpected_taker"]]
+    assert flagged == [("take", "TAKER")]
+    metrics = summary(result.events, result.points, BASE, data["stop"], Decimal(1000), Decimal(0))
+    assert metrics["unexpected_taker"] == 1
+
+
+def test_protection_history_uses_acknowledged_prices(run_path: Callable[..., Result]) -> None:
+    """Track changes to the working stop, including its cancellation after a take."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 1),
+            bar(t + 2 * MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 3 * MINUTE, 111, 116, 110, 114, 10000),
+        ],
+    )
+    result = run_path(**data)
+    levels = [
+        (e["ts"] - t, e["level"]) for e in result.events if e.get("role") == "stop" and "level" in e
+    ]
+    assert levels[0] == (MINUTE + 200_000_000, Decimal("108.8"))
+    assert levels[-2] == (2 * MINUTE + 200_000_000, Decimal("108.5"))
+    assert levels[-1] == (3 * MINUTE, None)
 
 
 def test_exact_fees_and_signed_funding_once(run_path: Callable[..., Result]) -> None:
@@ -560,3 +652,345 @@ def test_fills_during_cancellation_clear_the_residual_position(
     assert metrics["difference"] == 0
     assert metrics["closed"] == 2
     assert metrics["counts"]["group_end"] == 1
+
+
+@pytest.mark.parametrize(
+    ("side", "middle", "stress", "first", "second", "remainder"),
+    [
+        (1, (111, 112, 106, 111), True, "108.4", "108.3", "24.572"),
+        (-1, (89, 94, 88, 89), True, "91.1", "91.2", "31.275"),
+        (1, (105, 112, 104, 111), True, "104.9", "104.8", "24.572"),
+        (-1, (95, 96, 88, 89), True, "95.1", "95.2", "31.275"),
+        (1, (114, 116, 106, 114), False, "108.5", "108.4", "24.572"),
+        (-1, (87, 94, 84, 89), False, "91.0", "91.1", "31.275"),
+    ],
+)
+def test_thin_stop_sweeps_remainder_at_the_same_timestamp(
+    side: int,
+    middle: tuple[int, int, int, int],
+    stress: bool,
+    first: str,
+    second: str,
+    remainder: str,
+    run_path: Callable[..., Result],
+) -> None:
+    """Keep the L1 sweep when adjusting impact or resolving a dual touch."""
+    t = DECISION
+    price = 111 if side > 0 else 89
+    data = scenario(
+        side,
+        [
+            bar(t + MINUTE, price, price + 1, price - 1, price, 10000),
+            bar(t + 2 * MINUTE, *middle, 8),
+            bar(t + 3 * MINUTE, price, price + 1, price - 1, price, 10000),
+        ],
+    )
+
+    if stress:
+        data["settings"] = Settings(impact=Decimal(".0002"), taker=Decimal(".0005"))
+    result = run_path(**data, stop_first=not stress)
+    exits = [
+        (e["ts"], e["role"], e["qty"], e["price"])
+        for e in result.events
+        if e["kind"] == "fill" and not e["role"].startswith("entry")
+    ]
+    assert exits == [
+        (t + 2 * MINUTE, "stop", Decimal(2), Decimal(first)),
+        (t + 2 * MINUTE, "stop", Decimal(remainder), Decimal(second)),
+    ]
+
+
+@pytest.mark.parametrize("stress", [False, True])
+def test_cleanup_preserves_consumed_close_volume_under_stress(
+    stress: bool, run_path: Callable[..., Result]
+) -> None:
+    """Keep the final print's odd lot and wait for new volume before a second cleanup."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 32),
+            bar(t + 2 * MINUTE, 115, 116, 110, 111, 1)._replace(volume=Decimal("1.003")),
+            bar(t + 3 * MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 4 * MINUTE, 111, 112, 110, 111, 10000),
+        ],
+    )
+
+    if stress:
+        data["settings"] = Settings(impact=Decimal(".0002"), taker=Decimal(".0005"))
+    result = run_path(**data)
+    exits = [
+        (e["ts"] - t, e["qty"], e["price"])
+        for e in result.events
+        if e["kind"] == "fill" and e["role"] == "cleanup"
+    ]
+    close = Decimal("110.9" if stress else "111.0")
+    assert exits == [
+        (2 * MINUTE + 200_000_000, Decimal(".253"), close),
+        (2 * MINUTE + 200_000_000, Decimal("15.747"), close - Decimal(".1")),
+        (3 * MINUTE + 200_000_000, Decimal(".253"), close),
+    ]
+
+
+@pytest.mark.parametrize("stress", [False, True])
+def test_stop_on_delayed_update_sweeps_the_last_print(
+    stress: bool, run_path: Callable[..., Result]
+) -> None:
+    """Use closing liquidity when a stop fires after the minute at command arrival."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 20)._replace(volume=Decimal("20.003")),
+            bar(t + 2 * MINUTE, 111, 112, 106, 107, 20)._replace(volume=Decimal("20.003")),
+            bar(t + 3 * MINUTE, 111, 112, 110, 111, 10000),
+        ],
+    )
+
+    if stress:
+        data["settings"] = Settings(impact=Decimal(".0002"), taker=Decimal(".0005"))
+    result = run_path(**data)
+    exits = [
+        (e["ts"] - t, e["qty"], e["price"])
+        for e in result.events
+        if e["kind"] == "fill" and e["role"] == "stop"
+    ]
+    close = Decimal("106.9" if stress else "107.0")
+    assert exits == [
+        (2 * MINUTE + 200_000_000, Decimal("5.003"), close),
+        (2 * MINUTE + 200_000_000, Decimal("21.569"), close - Decimal(".1")),
+    ]
+
+
+@pytest.mark.parametrize("stop_first", [False, True])
+@pytest.mark.parametrize("minutes", [2, 121])
+@pytest.mark.parametrize("rejected", [False, True])
+def test_dual_touch_requires_live_protection_after_earlier_callbacks(
+    rejected: bool,
+    minutes: int,
+    stop_first: bool,
+    run_path: Callable[..., Result],
+) -> None:
+    """Settle protection before classifying a dual touch, even across sparse bars."""
+    t = DECISION
+    opening = (112, 112, 105, 107) if rejected else (111, 112, 110, 111)
+    touch = t + minutes * MINUTE
+    data = scenario(
+        1,
+        [bar(t + MINUTE, *opening, 10000), bar(touch, 114, 116, 104, 112, 10000)],
+    )
+
+    events = run_path(**data, stop_first=stop_first).events
+    duals = [e["ts"] for e in events if e["kind"] == "dual"]
+    assert duals == ([] if rejected else [touch])
+    exits = [e["role"] for e in events if e["kind"] == "fill" and not e["net"]]
+    assert exits == ["cleanup" if rejected else "stop" if stop_first else "take"]
+    times = [e["ts"] for e in events]
+    assert times == sorted(times)
+
+
+@pytest.mark.parametrize("offset_ms", [0, 1, 16])
+def test_settlement_is_not_an_early_filter(offset_ms: int, run_path: Callable[..., Result]) -> None:
+    """Use the previous observation on a boundary, even when raw milliseconds tie."""
+    t = DECISION
+    data = scenario(1, [bar(t + MINUTE, 112, 112, 112, 112, 10000)])
+    tape = data["tape"]
+    # Calibration consumes daily closes alongside the coincident hourly bars
+    tape.bars[HOUR][:0] = [
+        native_bar(tape.item, bar(b.ts_init, 100, 101, 99, 100), HOUR) for b in tape.bars[DAY]
+    ]
+    previous = t - INTERVAL
+    tape.rates = [
+        FundingRateUpdate(tape.item.id, Decimal(".0001"), previous, previous, interval=480),
+        FundingRateUpdate(tape.item.id, Decimal(".0003"), t, t, interval=480),
+    ]
+    tape.raw_funding_ms = {previous: previous // MS, t: t // MS + offset_ms}
+    assert calibration(tape, BASE - 90 * DAY)[1:] == (1, 1)
+    result = run_path(**data)
+    (signal,) = [e for e in result.events if e["kind"] == "signal"]
+    assert signal["filter_rate"] == Decimal(".0001")
+    assert signal["filter_visible_ns"] == previous + MS
+    (settled,) = [e for e in result.events if e["kind"] == "funding" and e["ts"] == t]
+    assert settled["rate"] == Decimal(".0003")
+    assert settled["amount"] == 0
+
+    # A late observation becomes effective for a subsequent decision
+    tape.rates[0] = FundingRateUpdate(
+        tape.item.id, Decimal(".0003"), previous, previous, interval=480
+    )
+    tape.raw_funding_ms = {previous: previous // MS, t: None}
+    assert calibration(tape, BASE - 90 * DAY)[1:] == (0, 0)
+    denied = [e for e in run_path(**data).events if e["kind"] == "funding_filter"]
+    assert len(denied) == 1
+    assert denied[0]["filter_visible_ns"] == previous + MS
+
+
+@pytest.mark.parametrize("cross", [False, True])
+def test_arrival_checks_post_only_without_filling(
+    cross: bool, run_path: Callable[..., Result]
+) -> None:
+    """Only the as-of arrival book can change acceptance, never the earlier limit."""
+    t = DECISION
+    data = scenario(1, [bar(t + MINUTE, 113, 114, 113, 114, 1000)])
+    tape = data["tape"]
+    tape.quotes[t] = (t + MS, "112", "112.1", "fixture")
+    bid, ask = ("111.9", "112") if cross else ("112", "112.1")
+    tape.set_arrivals({str(t): [t + 20 * MS, bid, ask, "5", "2"]}, BASE, data["stop"])
+    events = run_path(**data, diagnostic=True).events
+    first = [e for e in events if e.get("role") == "entry1"]
+    assert [e["price"] for e in first if e["kind"] == "submit"] == [112]
+    assert [e["kind"] for e in first if e["kind"] in ("OrderRejected", "OrderAccepted")] == [
+        "OrderRejected" if cross else "OrderAccepted"
+    ]
+    assert not any(e["kind"] == "fill" for e in events)
+
+
+def test_arrival_requires_visible_depth() -> None:
+    """Reject times before the quote, at or after order arrival, and invalid books."""
+    t = DECISION
+    data = scenario(1, [bar(t + MINUTE, 112, 112, 112, 112, 1000)])
+    for delay, ask, qty in [
+        (499, "113", "1"),
+        (700, "113", "1"),
+        (600, "111", "1"),
+        (600, "113", "0"),
+    ]:
+        with pytest.raises(ValueError, match="arrival"):
+            data["tape"].set_arrivals(
+                {str(t): [t + delay * MS, "111", ask, qty, "1"]}, BASE, data["stop"]
+            )
+
+
+def test_passive_orders_share_minute_volume(run_path: Callable[..., Result]) -> None:
+    """Allocate five percent once, even across legs and subsequent timer callbacks."""
+    t = DECISION
+    data = scenario(
+        1, [bar(t + MINUTE, 112, 112, 110, 110, 10), bar(t + 2 * MINUTE, 112, 112, 110, 110, 20)]
+    )
+    data["tape"].arrivals = {}
+    events = run_path(**data, diagnostic=True).events
+    fills = [e for e in events if e["kind"] == "fill"]
+    assert [(e["ts"], e["qty"]) for e in fills] == [
+        (t + MINUTE, Decimal(".5")),
+        (t + 2 * MINUTE, Decimal(1)),
+    ]
+
+
+def test_touch_requires_visible_queue_depletion(run_path: Callable[..., Result]) -> None:
+    """Five percent of ten consumes half a unit per minute against 0.75 ahead."""
+    t = DECISION
+    data = scenario(1, [bar(t + i * MINUTE, 113, 113, 112, 113, 10) for i in (1, 2)])
+    tape = data["tape"]
+    tape.quotes[t] = (t + 500 * MS, "112", "113", "fixture")
+    tape.set_arrivals({str(t): [t + 600 * MS, "112.1", "113", ".75", "1"]}, BASE, data["stop"])
+    assert not [e for e in run_path(**data, diagnostic=True).events if e["kind"] == "fill"]
+    tape.set_arrivals({str(t): [t + 600 * MS, "112", "113", ".75", "1"]}, BASE, data["stop"])
+    fills = [e for e in run_path(**data, diagnostic=True).events if e["kind"] == "fill"]
+    assert [(e["ts"], e["qty"]) for e in fills] == [(t + 2 * MINUTE, Decimal(".25"))]
+
+
+@pytest.mark.parametrize(("side", "opening", "expected"), [(1, 105, "103.9"), (-1, 95, "96.1")])
+def test_impact_uses_prior_liquidity_on_gap(
+    side: int, opening: int, expected: str, run_path: Callable[..., Result]
+) -> None:
+    """Keep gap prices and charge half the two-unit spread plus prior-minute impact."""
+    t = DECISION
+    close = 111 if side > 0 else 89
+    costs = []
+    for capital in (100, 1000):
+        data = scenario(
+            side,
+            [
+                bar(t + MINUTE, close, close + 1, close - 1, close, 1000),
+                bar(t + 2 * MINUTE, opening, opening + 1, opening - 1, opening, 10000),
+            ],
+        )
+        data["capital"] = Decimal(capital)
+        data["tape"].arrivals = {}
+        result = run_path(**data, diagnostic=True)
+        (cost,) = [e for e in result.events if e["kind"] == "friction"]
+        (stop,) = [e for e in result.events if e["kind"] == "fill" and e["role"] == "stop"]
+        assert cost["prior"] == t + MINUTE
+        assert cost["base"] == opening
+        assert cost["spread"] == 2
+        assert cost["impact"] == Decimal(".5") * (stop["qty"] / 1000).sqrt()
+        assert stop["price"] == Decimal(expected)
+        costs.append(cost["impact"])
+        assert (
+            summary(result.events, result.points, BASE, data["stop"], Decimal(capital), Decimal(0))[
+                "difference"
+            ]
+            == 0
+        )
+    assert costs[0] < costs[1]
+
+
+def test_arrival_model_is_diagnostic_only() -> None:
+    """Never apply a development-only book sample to formal replay."""
+    data = scenario(1, [bar(DECISION + MINUTE, 112, 112, 112, 112, 1000)])
+    data["tape"].arrivals = {}
+    with pytest.raises(ValueError, match="diagnostic"):
+        replay(**data)
+
+
+def test_equal_price_orders_share_external_queue(run_path: Callable[..., Result]) -> None:
+    """Two entry legs at 111.5 face the same external orders exactly once."""
+    t = DECISION
+    minute = bar(t + MINUTE, 112, 112, 111, 112, 200)._replace(low=Decimal("111.5"))
+    data = scenario(1, [minute])
+    tape = data["tape"]
+    tape.quotes[t] = (t + 500 * MS, "111.5", "113", "fixture")
+    tape.set_arrivals({str(t): [t + 600 * MS, "111.5", "113", ".75", "1"]}, BASE, data["stop"])
+    events = run_path(**data, diagnostic=True).events
+    assert sum(e["consumed"] for e in events if e["kind"] == "queue") == Decimal(".75")
+    assert sum(e["qty"] for e in events if e["kind"] == "fill") == Decimal("9.25")
+
+
+def test_trade_flow_caps_known_touch_and_queue(run_path: Callable[..., Result]) -> None:
+    """Only 300 eligible lots reached the order, with 200 displayed ahead."""
+    t = DECISION
+    data = scenario(1, [bar(t + MINUTE, 113, 113, 112, 113, 100)])
+    tape = data["tape"]
+    sent = t + 500 * MS
+    tape.quotes[t] = (sent, "112", "113", "fixture")
+    tape.set_arrivals({str(t): [t + 600 * MS, "112", "113", ".2", "1"]}, BASE, data["stop"])
+    tape.flow = {t + MINUTE: (t, sent, {"1120": [300, 0]})}
+    for scale, expected in [(0, ".3"), (1, ".1"), (2, "0")]:
+        tape.costs = Costs(queue=Decimal(scale))
+        result = run_path(**data, diagnostic=True)
+        assert sum(e["qty"] for e in result.events if e["kind"] == "fill") == Decimal(expected)
+
+
+def test_zero_queue_requires_prints_when_depth_unknown(run_path: Callable[..., Result]) -> None:
+    """Only the optimistic scenario can take a verified touch without displayed depth."""
+    t = DECISION
+    data = scenario(1, [bar(t + MINUTE, 113, 113, 112, 113, 100)])
+    tape = data["tape"]
+    tape.quotes[t] = (t + 500 * MS, "112", "113", "fixture")
+    tape.set_arrivals({str(t): [t + 600 * MS, "112.1", "113", ".2", "1"]}, BASE, data["stop"])
+    for scale, lots, expected in [(1, 300, "0"), (0, 300, ".3"), (0, 0, "0")]:
+        tape.costs = Costs(queue=Decimal(scale))
+        tape.flow = {t + MINUTE: (t, t + 500 * MS, {"1120": [lots, 0]})}
+        result = run_path(**data, diagnostic=True)
+        assert sum(e["qty"] for e in result.events if e["kind"] == "fill") == Decimal(expected)
+
+
+def test_fresh_spread_precedes_stop_minute(run_path: Callable[..., Result]) -> None:
+    """A gap cannot use its own closing spread or a stale quote."""
+    t = DECISION
+    data = scenario(
+        1,
+        [
+            bar(t + MINUTE, 111, 112, 110, 111, 10000),
+            bar(t + 2 * MINUTE, 105, 106, 104, 105, 10000),
+        ],
+    )
+    tape = data["tape"]
+    tape.arrivals = {}
+    for age, expected in [(1, ".2"), (0, "2"), (1001, "2")]:
+        tape.spreads = {
+            t + MINUTE: (t + MINUTE - age * MS, 2),
+            t + 2 * MINUTE: (t + 2 * MINUTE - MS, 5),
+        }
+        (cost,) = [e for e in run_path(**data, diagnostic=True).events if e["kind"] == "friction"]
+        assert cost["spread"] == Decimal(expected)

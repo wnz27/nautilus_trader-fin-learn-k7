@@ -10,6 +10,7 @@ from concurrent.futures import as_completed
 from dataclasses import asdict
 from dataclasses import replace
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
 from threading import BrokenBarrierError
@@ -23,6 +24,8 @@ from .catalog import snapshot
 from .download import SYMBOLS
 from .market import DAY
 from .market import HOUR
+from .replay import IMPACT_SCALE
+from .replay import PARTICIPATION
 from .replay import Tape
 from .replay import calibration
 from .replay import load_development
@@ -120,11 +123,16 @@ def execute(
     }
 
 
-def development_path(folder: Path, target: Path, plan: Plan, diagnostic: bool) -> dict:
+def development_path(
+    folder: Path, target: Path, plan: Plan, diagnostic: bool, books: dict | None
+) -> dict:
     """Load the frozen development data in a fresh worker."""
     path = folder / plan.symbol
     meta = snapshot(path, plan.symbol, diagnostic)
-    return execute(target, plan, meta["start"], load_development(path, meta), diagnostic)
+    tape = load_development(path, meta)
+    if books is not None:
+        tape.set_arrivals(books, meta["start"] + 90 * DAY, meta["start"] + 335 * DAY)
+    return execute(target, plan, meta["start"], tape, diagnostic)
 
 
 def preflight(folder: Path, validation: Path | None, manifest: dict) -> dict:
@@ -204,7 +212,12 @@ def formal_paths(
 
 
 def _development(
-    folder: Path, target: Path, plans: list[Plan], diagnostic: bool, manifest: dict
+    folder: Path,
+    target: Path,
+    plans: list[Plan],
+    diagnostic: bool,
+    manifest: dict,
+    books: dict | None,
 ) -> list[Plan]:
     formal = []
     # Spawn independent interpreters so native trader state never crosses paths
@@ -216,11 +229,35 @@ def _development(
             if not diagnostic and plan.path in ("adaptive", "stop_first"):
                 formal.append(plan)
             else:
-                jobs.append(pool.submit(development_path, folder, target, plan, diagnostic))
+                rows = books[plan.symbol] if books is not None else None
+                jobs.append(pool.submit(development_path, folder, target, plan, diagnostic, rows))
         for job in jobs:
             manifest["paths"].append(job.result())
             save(target / "run.json", manifest)
     return formal
+
+
+def _friction(
+    friction: Path | None, config: dict, diagnostic: bool, assumptions: dict
+) -> dict | None:
+    if friction is not None and not diagnostic:
+        raise ValueError("--friction requires --diagnostic")
+    books = None
+    if friction is not None:
+        raw = friction.read_bytes()
+        books = json.loads(raw)
+        if books.keys() != set(config["symbols"]):
+            raise ValueError("arrival book symbols differ from experiment")
+        assumptions["friction"] = {
+            "sha256": sha256(raw).hexdigest(),
+            "arrival_books": books,
+            "post_only": "last received before submission + latency, flat venue only",
+            "passive": "five percent shared per minute, trade through or exhaust displayed queue",
+            "participation": PARTICIPATION,
+            "impact_scale": IMPACT_SCALE,
+            "market": "half entry spread (one tick fallback) + scale * prior range * sqrt(size / prior volume)",
+        }
+    return books
 
 
 def run(
@@ -230,6 +267,7 @@ def run(
     validation: Path | None,
     config: dict,
     version: dict,
+    friction: Path | None = None,
 ) -> None:
     """Freeze the plan and publish status, evidence and an offline report."""
     import plotly  # noqa: PLC0415 - required before starting C
@@ -279,6 +317,7 @@ def run(
                 "indicators": "EMA20 SMA seed, ATR14 Wilder, prior 20 volumes, wick floor one tick",
                 "matching": "adaptive; stop-first reorders ambiguous active dual touches only, gaps preserved",
                 "funding": "UTC 00/08/16, same-timestamp mark, exchange settlement",
+                "funding_visibility": "filter after raw millisecond ends, no substituted observations",
                 "holding": "timeout submitted 24h from first fill, overtime measured at actual fill",
                 "periods": "closed at right, trades counted at final exit, PnL attributed when realized",
                 "impact": "adverse 2bp on taker exits in stress, rounded away from the mid",
@@ -288,6 +327,7 @@ def run(
                 else "Binance Vision bookTicker",
             },
         }
+        books = _friction(friction, config, diagnostic, frozen["assumptions"])
         for symbol, meta in inputs.items():
             phase = f"{symbol} calibration"
             tape = load_development(folder / symbol, meta)
@@ -335,7 +375,7 @@ def run(
         save(target / "run.json", manifest)
 
         phase = "development"
-        formal = _development(folder, target, plans, diagnostic, manifest)
+        formal = _development(folder, target, plans, diagnostic, manifest, books)
         if formal:
             phase = "formal replay"
 
@@ -344,7 +384,7 @@ def run(
                 manifest.update(oos_started=True)
                 save(target / "run.json", manifest)
                 for name, history in tape_by_symbol.items():
-                    history.extend(folder / name, split, end)
+                    history.extend(folder / name, split, end, inputs[name])
 
             manifest["paths"].extend(formal_paths(target, formal, start, tape_by_symbol, unlock))
             save(target / "run.json", manifest)
