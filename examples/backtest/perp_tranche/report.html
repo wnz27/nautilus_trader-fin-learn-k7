@@ -23,16 +23,21 @@ pre{white-space:pre-wrap;word-break:break-all}summary{cursor:pointer}small{color
 <div id="overview"></div>
 <label>标的、本金与路径 <select id="paths"></select></label> <small id="params"></small>
 <section id="summary"></section>
+<details><summary id="coverage"></summary><section id="quotes"></section></details>
+<details id="execution" hidden><summary id="model"></summary><section id="arrivals"></section><section id="impact"></section></details>
 <details><summary>冻结参数、数据质量与撮合假设</summary><pre id="freeze"></pre></details>
 <section><div id="wealth"></div><div id="drawdown"></div><div id="ledgers"></div>
 <small>净值与三账本按小时展示。收益与最大回撤使用本段期初和全部分钟权益。时间均为 UTC。</small></section>
 <h2>分段对照</h2>
 <section id="compare"></section>
 <h2>小时行情与成交</h2>
-<section><div id="price"></div><div id="notes"></div></section>
+<section><div id="price"></div><div id="notes"></div>
+<small id="protection"></small></section>
 <h2>月度收益与资金归因</h2>
 <section id="months"></section><section id="metrics"></section>
-<details><summary>分档成交、交易时长与期末状态</summary><pre id="audit"></pre></details>
+<details><summary>分档成交、交易时长与期末状态</summary>
+<section id="legs"></section><small>成交率只统计本段提交的订单。跨段成交按订单去重，首次成交单列。</small>
+<pre id="audit"></pre></details>
 <details><summary>逐笔成交、资金费与划转</summary><section id="fills"></section></details>
 </main>
 <script>
@@ -41,7 +46,10 @@ const el=id=>document.getElementById(id), date=ns=>new Date(Number(ns)/1e6).toIS
 const fmt=(v,percent=false)=>v==null?'无样本':Number(v*(percent?100:1)).toLocaleString('zh-CN',{maximumFractionDigits:percent?3:6})+(percent?'%':'');
 const pct=v=>fmt(v,true),period=p=>p==='development'?'开发段':'样本外';
 const colors=['#097565','#a24724','#4868ad','#997136','#9347a2','#587285'];
-el('state').textContent=run.diagnostic?'开发诊断 · '+(Object.values(frozen.symbols).some(m=>m.missing_bbo)?'模拟盘口 · ':'')+'未使用样本外':'正式回放 · 对账通过';
+const hasHistory=run.paths.some(p=>p.events.some(e=>e.kind==='quote'&&e.source!=='模拟盘口'));
+const hasFallback=run.paths.some(p=>p.events.some(e=>e.kind==='quote'&&e.source==='模拟盘口'));
+const mode=hasFallback?(hasHistory?'历史与模拟盘口':'模拟盘口'):(hasHistory?'历史盘口':'无入场报价');
+el('state').textContent=run.diagnostic?'开发诊断 · '+mode+' · 未使用样本外':'正式回放 · 对账通过';
 el('context').textContent=date(run.start)+' 至 '+date(run.end)+'（右端为结算边界） · 预热至 '+date(run.warmup)+' · 开发截止 '+date(run.split)+' · NautilusTrader '+run.engine+' · '+run.run_id;
 el('overview').textContent=Object.entries(frozen.symbols).map(([s,m])=>s+'  校准 '+m.before+' → '+m.after+'  · 缺失盘口 '+m.missing_bbo+'  · '+m.rules_source).join('  /  ')+'  ｜ 15 倍 · 200 ms 延迟 · 自适应 / 止损优先';
 el('freeze').textContent=JSON.stringify(frozen,null,2);
@@ -67,6 +75,21 @@ function show(){
  const p=run.paths.find(p=>p.id===el('paths').value), m=p.metrics.oos||p.metrics.development;
  document.querySelectorAll('tr[data-i]').forEach(r=>r.classList.toggle('active',r.dataset.i===p.id));
  el('summary').replaceChildren();
+ const quotes=p.events.filter(e=>e.kind==='quote');
+ const simulated=quotes.filter(e=>e.source==='模拟盘口').length;
+ el('coverage').textContent='本路径首档取价 '+quotes.length+' 次 · 历史盘口 '+(quotes.length-simulated)+' 次 · 模拟盘口 '+simulated+' 次';
+ table('quotes',['信号确认 UTC','报价可见时间 ns','买一','卖一','来源'],quotes.map(e=>
+   [new Date((e.decision??e.ts)/1e6).toISOString(),e.quote_time,e.bid,e.ask,e.source]));
+ const model=frozen.assumptions?.friction;
+ if(model){
+   const books=p.events.filter(e=>e.kind==='arrival');
+   el('execution').hidden=false;
+   el('model').textContent='到单前历史盘口 '+books.length+' 次 · 排队与冲击为估算 · 每分钟共享 '+pct(model.participation)+' · 冲击系数 '+model.impact_scale;
+   table('arrivals',['信号确认 UTC','到单前接收时间 ns','买一','买量','卖一','卖量'],books.map(e=>
+     [new Date(e.group/1e6).toISOString(),e.received,e.bid,e.bid_qty,e.ask,e.ask_qty]));
+   table('impact',['市价与止损单','估算基价','参考价差','订单量 / 前分钟量','估算冲击（每单位）'],p.events.filter(e=>e.kind==='friction').map(e=>
+     [e.order,e.base,e.spread,pct(e.fraction),fmt(e.impact)]));
+ }
  const settings=frozen.plans?.find(q=>q.symbol===p.symbol&&q.capital===p.capital&&q.path===p.path)?.settings;
  el('params').textContent=settings?settings.parts+' 份 · 放量 '+settings.volume+' 倍 · 实体 '+pct(settings.body)+' · 止盈 '+pct(settings.take)+' · 止损 2.5% · Taker '+pct(settings.taker):'';
  const metrics={'区间':p.metrics.oos?'样本外':'开发段','期末总财富 USDT':fmt(m.wealth),'收益率':pct(m.return),'最大回撤':pct(m.drawdown),'已平仓':m.closed,'净胜率':pct(m.win_rate),'踏空率':pct(m.miss_rate),'强平':m.liquidations,'消耗份数':m.consumed,'对账差额':fmt(m.difference)};
@@ -78,6 +101,18 @@ function show(){
  chart('ledgers','三账本 · USDT',['场内权益 A','储备 V','已提现 W'].map((n,i)=>line(p,i+3,n)),230);
  const b=bars[p.symbol],traces=[{type:'candlestick',name:p.symbol,x:b.map(x=>x[0]/1e6),open:b.map(x=>+x[1]),high:b.map(x=>+x[2]),low:b.map(x=>+x[3]),close:b.map(x=>+x[4])}];
  const fills=p.events.filter(e=>e.kind==='fill');
+ for(const [role,name,color] of [['stop','止损价','#b84634'],['take','止盈价','#08785c']]){
+   const x=[],y=[],text=[];
+   for(const s of p.levels.filter(e=>e.role===role)){
+     const label=[name,s.price,s.start+' – '+s.end+' ns',s.order].join(' · ');
+     x.push(s.start/1e6,s.end/1e6,null);
+     y.push(+s.price,+s.price,null);
+     text.push(label,label,null);
+   }
+   if(x.length)traces.push({name,x,y,text,type:'scatter',mode:'lines',connectgaps:false,
+     line:{color,width:2,dash:'dash'},hoverinfo:'text'});
+ }
+ el('protection').textContent=p.levels.length?'虚线表示已确认的保护价，始于订单生效，止于更新、触发、成交、撤销或区间结束。':'本路径无已记录的有效保护价。';
  ['pulse','entry1','entry2','entry3','stop','take','cleanup','liquidation','withdraw','topup'].forEach((name,i)=>{
  const a=p.events.filter(e=>(e.role||e.kind)===name);
  if(a.length)traces.push({name,mode:'markers',type:'scatter',x:a.map(e=>e.ts/1e6),
@@ -90,10 +125,13 @@ function show(){
  ' · 期末净仓 '+p.terminal.net+' · 未结束委托 '+Object.keys(p.terminal.pending).length+(p.terminal.halted?' · 已提前停机':'')+
  (paths.length>=2&&JSON.stringify(paths[0].curve)===JSON.stringify(paths[1].curve)?' · 两条主路径小时曲线相同':'');
  const entries=Object.entries(p.metrics);
+ table('legs',['区间','档位','提交','成交','成交率','跨段成交','其中首次成交'],
+   entries.flatMap(([k,m])=>Object.entries(m.legs).map(([i,v])=>
+     [period(k),i,v.submitted,v.filled,pct(v.rate),v.carried_filled??'—',v.carried_first_filled??'—'])));
  table('months',['区间','月份','收益率'],entries.flatMap(([k,m])=>Object.entries(m.monthly).map(([mo,v])=>[period(k),mo,pct(v)])));
  table('metrics',['区间','通过','过滤','跳过','毛盈亏','Maker','Taker','资金费','浮盈亏','取整损耗','补份','提现','跨界平仓'],entries.map(([k,m])=>[period(k),m.counts.signal||0,['daily','wick','funding_filter'].reduce((a,x)=>a+(m.counts[x]||0),0),m.counts.skip||0,...[m.gross,m.maker,m.taker,m.funding,m.floating,m.rounding_loss,m.topup,m.withdrawn].map(v=>fmt(v)),m.cross_boundary]));
  el('audit').textContent=JSON.stringify({terminal:p.terminal,metrics:p.metrics},null,2);
- table('fills',['时间 ns','事件','价格 / 标记','数量 / 净仓','费用 / 划转','订单'],p.events.filter(e=>['fill','withdraw','topup','funding'].includes(e.kind)).map(e=>[e.ts,e.role||e.kind,e.price??e.mark??'—',e.qty??e.net??'—',e.fee??e.amount,e.order??e.transfer_id??'—']));
+ table('fills',['时间 ns','事件','价格 / 标记','数量 / 净仓','费用 / 划转','订单','成交角色'],p.events.filter(e=>['fill','withdraw','topup','funding'].includes(e.kind)).map(e=>[e.ts,e.role||e.kind,e.price??e.mark??'—',e.qty??e.net??'—',e.fee??e.amount,e.order??e.transfer_id??'—',e.unexpected_taker?'TAKER · 预期挂单':e.liquidity??'—']));
 }
 el('paths').onchange=show;show();
 </script>

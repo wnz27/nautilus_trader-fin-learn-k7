@@ -92,13 +92,24 @@ def summary(
     funding = sum((e["amount"] for e in period if e["kind"] == "funding"), Decimal(0))
     trades = _closed_trades(events, start, end)
     rates = {}
-    filled = {e["order"] for e in events if e["kind"] == "fill" and e["ts"] <= end}
+    filled = {e["order"] for e in fills}
+    earlier = {e["order"] for e in events if e["kind"] == "fill" and e["ts"] <= start}
+
     for i in range(1, 4):
-        orders = {e["order"] for e in period if e["kind"] == "submit" and e["role"] == f"entry{i}"}
+        role = f"entry{i}"
+        orders = {e["order"] for e in period if e["kind"] == "submit" and e["role"] == role}
+        carried = {
+            e["order"]
+            for e in events
+            if e["ts"] <= start and e["kind"] == "submit" and e["role"] == role
+        } & filled
+
         rates[i] = {
             "submitted": len(orders),
             "filled": len(orders & filled),
             "rate": ratio(len(orders & filled), len(orders)),
+            "carried_filled": len(carried),
+            "carried_first_filled": len(carried - earlier),
         }
     plans = [e for e in period if e["kind"] == "plan"]
     missed = sum(not e["filled"] for e in period if e["kind"] == "group_end")

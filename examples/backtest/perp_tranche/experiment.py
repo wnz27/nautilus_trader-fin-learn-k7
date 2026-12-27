@@ -2,6 +2,7 @@
 
 import json
 import multiprocessing
+import os
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import ThreadPoolExecutor
@@ -46,8 +47,15 @@ class Plan(NamedTuple):
 
 
 def register(folder: Path, start: int, identifier: str) -> None:
-    """Reserve this window exactly once in the experiment registry."""
-    with (folder / f"oos-{start}.lock").open("x", encoding="utf-8") as file:
+    """Reserve a window across output roots, honoring old per-output reservations."""
+    root = os.getenv("NAUTILUS_PATH")
+    research = Path(root) if root else Path.home() / "local_data" / "zk_n_data"
+    registry = research / "runs" / "perp"
+    name = f"oos-{start}.lock"
+    if (folder / name).exists():
+        raise FileExistsError(f"window already reserved at {folder / name}")
+    registry.mkdir(parents=True, exist_ok=True)
+    with (registry / name).open("x", encoding="utf-8") as file:
         file.write(identifier)
 
 
@@ -169,16 +177,21 @@ def formal_paths(
     def wait_at_split() -> None:
         gate.wait()
 
-    # Build and dispose each native engine in its own thread. The last arrival
-    # extends the shared tapes while no engine is reading them.
+    def run_path(plan: Plan) -> dict:
+        try:
+            return execute(target, plan, start, tapes[plan.symbol], False, wait_at_split)
+        except BrokenBarrierError:
+            error: Exception = BrokenBarrierError()
+        except Exception as e:  # noqa: BLE001 - retain native traceback only in its owning thread
+            gate.abort()
+            error = RuntimeError(f"{plan.symbol}-{plan.capital}-{plan.path}: {e}")
+
+        # Raise outside the handler so the future cannot retain the native replay traceback
+        raise error
+
     paths = {}
     with ThreadPoolExecutor(max_workers=len(plans)) as pool:
-        jobs = {
-            pool.submit(
-                execute, target, plan, start, tapes[plan.symbol], False, wait_at_split
-            ): plan
-            for plan in plans
-        }
+        jobs = {pool.submit(run_path, plan): plan for plan in plans}
         try:
             for job in as_completed(jobs):
                 try:
@@ -221,7 +234,7 @@ def run(
     """Freeze the plan and publish status, evidence and an offline report."""
     import plotly  # noqa: PLC0415 - required before starting C
 
-    from .report import report  # noqa: PLC0415 - visualization is optional for A and B
+    from .report import publish  # noqa: PLC0415 - visualization is optional for A and B
 
     target.mkdir(parents=True)
     manifest: dict = dict(
@@ -338,10 +351,9 @@ def run(
         phase = "report"
         for symbol, tape in tape_by_symbol.items():
             save(target / f"{symbol}.json", [candle(b) for b in tape.bars[HOUR]])
-        manifest["status"] = "diagnostic" if diagnostic else "passed"
-        save(target / "run.json", manifest)
-        report(target)
     except Exception as e:
         manifest.update(status="failed", phase=phase, reason=str(e))
         save(target / "run.json", manifest)
         raise RuntimeError(f"{phase}: {e}") from e
+
+    publish(target, manifest)

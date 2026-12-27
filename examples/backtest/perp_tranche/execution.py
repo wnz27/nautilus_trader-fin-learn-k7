@@ -148,6 +148,19 @@ def checked(callback: Callable) -> Callable:
     return invoke
 
 
+def _protection_level(order: Any, role: str, status: str) -> dict:
+    if not order or role not in ("stop", "take"):
+        return {}
+
+    if order.is_closed or status == "OrderTriggered":
+        return {"level": None}
+
+    if status in ("OrderAccepted", "OrderUpdated"):
+        price = order.trigger_price if role == "stop" else order.price
+        return {"level": price.as_decimal()}
+    return {}
+
+
 class Short(Strategy):
     """Use closed bars for decisions and a clock alert for the actual BBO arrival."""
 
@@ -393,6 +406,7 @@ class Short(Strategy):
             order=str(key),
             elapsed_ns=ts - self.submissions.get(key, ts),
             reason=str(getattr(event, "reason", "")),
+            **_protection_level(order, role, status),
         )
         if isinstance(event, OrderFilled):
             self._fill(event, role)
@@ -450,7 +464,7 @@ class Short(Strategy):
             gross=gross,
             fee=event.commission.as_decimal() if event.commission else Decimal(0),
             liquidity=liquidity,
-            unexpected_taker=entry and liquidity == "TAKER",
+            unexpected_taker=(entry or role == "take") and liquidity == "TAKER",
             mark=self.mark,
             first=self.first,
             decision=self.group,
