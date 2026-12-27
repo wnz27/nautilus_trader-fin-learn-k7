@@ -231,6 +231,22 @@ DYNAMIC="$RUNS/allocation-12f22ccb0f5744a9aaf179ef4c31c244"
 `robustness-<id>/freeze.json` 记录基准摘要和各账户的信号时间。各路径的 `events.jsonl`
 保留原信号并记录 `reason=excluded`，`results.json` 记录每条回放的指标摘要。
 
+### 趋势与震荡过滤对照
+
+```bash
+REFERENCE="$RUNS/robustness-ae4281fbde4e492286256a6013c266f5"
+"$PY" -m "$MODULE.trend" "$REFERENCE"
+```
+
+仅限开发段。以同目录的集中度研究及其原始账户为对照，对固定 3% 和双因素各跑三档本金。
+用信号确认时的小时收盘价与 30 天前同一时刻比较。`move5` 保留涨跌幅绝对值至少 5%
+的信号，`aligned5` 还要求上涨做多、下跌做空。`move3`、`move10` 只改幅度阈值。
+原始确认信号包括因持仓跳过的信号。过滤先于预算和下单，保留原有持仓的退出规则。
+
+两组 5% 过滤分别按过滤后的账户净盈利重新排名，追加 `-drop3` 回放，仅用于事后压力测试。
+`trend-<id>` 保存规则、输入摘要、逐笔事件、分钟财富和各路径指标。7–9 月收益用 UTC
+7 月 1 日零点至 10 月 1 日零点的总财富变化计算，账户状态跨月延续。
+
 ### 正式运行
 
 正式采集和回放均去掉 `--diagnostic`。A 必须返回两个 `verified`，

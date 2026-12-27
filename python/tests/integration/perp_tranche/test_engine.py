@@ -54,6 +54,7 @@ from examples.backtest.perp_tranche.risk import transfer
 from examples.backtest.perp_tranche.robustness import winners
 from examples.backtest.perp_tranche.sensitivity import attach
 from examples.backtest.perp_tranche.signals import Settings
+from examples.backtest.perp_tranche.trend import rejected
 from nautilus_trader.model import FundingRateUpdate
 from nautilus_trader.model import MarkPriceUpdate
 from nautilus_trader.model import Price
@@ -999,6 +1000,30 @@ def test_combined_risk_and_settlement_rules(percent: int, run_path: Callable[...
     submitted = sum(e["price"] * e["qty"] for e in result.events if e["kind"] == "submit")
     assert plan["budget"] == 400 * percent
     assert 0 < submitted == plan["budget"] - plan["loss"] <= plan["budget"]
+
+
+@pytest.mark.parametrize(
+    ("price", "side", "skip_move", "skip_aligned"),
+    [
+        ("105", 1, False, False),
+        ("105", -1, False, True),
+        ("95", -1, False, False),
+        ("95", 1, False, True),
+        ("104.9999999999999999", 1, True, True),
+        ("95.0000000000000001", -1, True, True),
+    ],
+)
+def test_trend_gate_uses_only_confirmation_and_exact_lag(
+    price: str, side: int, skip_move: bool, skip_aligned: bool
+) -> None:
+    """Allow equality on either side and ignore changes after confirmation."""
+    ts = 31 * DAY + HOUR
+    closes = {DAY + HOUR: Decimal(100), ts: Decimal(price)}
+    for directional, skip in [(False, skip_move), (True, skip_aligned)]:
+        expected = {ts} if skip else set()
+        assert rejected({ts: side}, closes, 5, directional) == expected
+        future = {**closes, ts + HOUR: Decimal(190)}
+        assert rejected({ts: side}, future, 5, directional) == expected
 
 
 def test_winner_ranking_uses_exact_net_pnl_then_signal_time() -> None:
