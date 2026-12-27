@@ -9,6 +9,7 @@ from datetime import date
 from datetime import datetime
 from datetime import timedelta
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -87,6 +88,23 @@ def midnight(day: date) -> int:
     return (day - date(1970, 1, 1)).days * DAY
 
 
+def _fetch_period(
+    symbol: str, kind: str, frequency: str, period: str, get: Callable[[str], object]
+) -> None:
+    try:
+        get(source(symbol, kind, frequency, period))
+    except HTTPError as e:
+        if frequency != "monthly" or e.code != 404:
+            raise
+
+        # Daily files can precede publication of the complete monthly archive
+        day = date.fromisoformat(f"{period}-01")
+        stop = next_month(day)
+        while day < stop:
+            get(source(symbol, kind, "daily", day.isoformat()))
+            day += timedelta(days=1)
+
+
 def cutoff(root: Path, requested: str | None) -> date:
     """Find the common exclusive end before downloading either contract."""
     today = datetime.now(UTC).date()
@@ -102,7 +120,7 @@ def cutoff(root: Path, requested: str | None) -> date:
         try:
             for symbol in SYMBOLS:
                 for kind in STREAMS:
-                    checksum(root / kind, source(symbol, kind, frequency, period))
+                    _fetch_period(symbol, kind, frequency, period, partial(checksum, root / kind))
         except HTTPError as e:
             if requested or e.code != 404:
                 raise
@@ -254,7 +272,7 @@ def collect(root: Path, target: Path, symbol: str, end: date, diagnostic: bool) 
     try:
         for kind in STREAMS:
             for frequency, period in periods(start, end):
-                get(source(symbol, kind, frequency, period))
+                _fetch_period(symbol, kind, frequency, period, get)
         rates, duplicates = funding(history(), t0, stop, lambda: history(True))
         meta.update(
             funding=rates,

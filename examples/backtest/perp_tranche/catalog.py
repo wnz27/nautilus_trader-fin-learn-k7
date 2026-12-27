@@ -29,6 +29,7 @@ from .market import HOUR
 from .market import MINUTE
 from .market import Candle
 from .market import aggregate
+from .market import check_funding_gaps
 from .market import minutes
 from .risk import LEVERAGE
 from .risk import MAINTENANCE
@@ -182,6 +183,10 @@ def snapshot(target: Path, symbol: str, diagnostic: bool) -> dict:
     meta = json.loads(path.read_bytes())
     if meta["symbol"] != symbol or meta["start"] % DAY or meta["end"] - meta["start"] != 455 * DAY:
         raise ValueError(f"{symbol} snapshot window or symbol mismatch")
+    missing = {int(t) for t, (raw, _) in meta["funding"].items() if raw is None}
+    check_funding_gaps(missing)
+    if sorted(missing) != meta["substitutions"]:
+        raise ValueError(f"{symbol} inconsistent funding substitutions")
     _check_quotes(meta)
     if meta["status"] not in {"verified", "diagnostic"} or (
         not diagnostic

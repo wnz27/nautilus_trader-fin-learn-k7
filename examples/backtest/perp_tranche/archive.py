@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import shutil
 import time
 import urllib.error
@@ -45,17 +46,34 @@ def fetch(url: str, target: Path) -> None:
             return
 
 
+def _parse_checksum(path: Path, name: str) -> str | None:
+    fields = path.read_bytes().split()
+
+    if (
+        len(fields) != 2
+        or not re.fullmatch(rb"[0-9a-fA-F]{64}", fields[0])
+        or fields[1].removeprefix(b"*") != name.encode("ascii")
+    ):
+        return None
+    return fields[0].decode("ascii").lower()
+
+
 def checksum(root: Path, url: str) -> tuple[Path, str]:
     """Resolve the cached path and expected digest for one archive."""
     parts = PurePosixPath(urlparse(url).path)
     root.mkdir(parents=True, exist_ok=True)
     name = parts.name
     checksum = root / (name + ".CHECKSUM")
-    if not checksum.exists():
-        fetch(url + ".CHECKSUM", checksum)
-    expected, filename = checksum.read_text(encoding="ascii").split()
-    if filename.lstrip("*") != name:
-        raise ValueError(f"checksum filename differs for {url}")
+    if checksum.exists() and (expected := _parse_checksum(checksum, name)):
+        return root / name, expected
+
+    pending = root / (name + ".CHECKSUM.pending")
+    fetch(url + ".CHECKSUM", pending)
+    expected = _parse_checksum(pending, name)
+    if expected is None:
+        pending.unlink()
+        raise ValueError(f"invalid checksum for {url}")
+    pending.replace(checksum)
     return root / name, expected
 
 

@@ -64,6 +64,22 @@ def aggregate(bars: Iterable[Candle], period: int) -> Iterator[Candle]:
         raise ValueError(f"incomplete period after {group[-1].ts}")
 
 
+def check_funding_gaps(missing: set[int]) -> None:
+    """Allow up to three isolated substitutions in the 455-day window."""
+    gaps = sorted(missing)
+    if len(gaps) > 3:
+        raise ValueError(f"{len(gaps)} missing funding settlements from {gaps[0]}")
+
+    for ts in gaps:
+        if ts + INTERVAL in missing or ts + 2 * INTERVAL in missing:
+            raise ValueError(f"unconfirmed funding cadence from {ts}")
+
+    if len(gaps) == 3:
+        first, second, third = gaps
+        if second - first == third - second and (second - first) % DAY == 0:
+            raise ValueError(f"periodic funding gaps at {gaps}")
+
+
 def funding(
     data: Iterable[tuple[int, str]],
     start: int,
@@ -90,8 +106,7 @@ def funding(
         missing = set(range(start + INTERVAL, end + 1, INTERVAL)) - rates.keys()
         if not missing:
             break
-    for ts in sorted(missing):
-        if ts + INTERVAL in missing or ts + 2 * INTERVAL in missing:
-            raise ValueError(f"unconfirmed funding cadence from {ts}")
+    check_funding_gaps(missing)
+    for ts in missing:
         rates[ts] = (None, "0.0001")
     return dict(sorted(rates.items())), duplicates
